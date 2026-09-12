@@ -1,0 +1,116 @@
+// scrpbkdf2_tests.nv — PBKDF2-HMAC-SHA256, against RFC 7914 § 8's own
+// vectors.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: scrypt-nv.scrpbkdf2.<fn>`.
+// That is the expected result until the bodies land.
+//
+// THE VECTORS ARE THE RFC'S.  § 8 prints two PBKDF2-HMAC-SHA256
+// answers so that an scrypt implementation can find a wrong PBKDF2
+// before it goes looking for a wrong ROMix — which is exactly what
+// they are for here.
+
+use std.bytes
+use std.test
+use scrpbkdf2
+
+// RFC 7914 § 8, first vector: PBKDF2-HMAC-SHA256("passwd", "salt", 1, 64).
+const PBKDF2_PASSWD_SALT_1: Str = "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc49ca9cccf179b645991664b39d77ef317c71b845b1e30bd509112041d3a19783"
+
+// RFC 7914 § 8, second vector: PBKDF2-HMAC-SHA256("Password", "NaCl", 80000, 64).
+const PBKDF2_PASSWORD_NACL_80000: Str = "4ddcd8f60b98be21830cee5ef22701f9641a4418d04c0414aeff08876b34ab56a1d425a1225833549adb841b51c9b3176a272bdebba1d078478f62b397f33c8d"
+
+@test
+fn test_the_sizes_are_pbkdf2s_and_not_scrypts() [io]
+    test.case("SHA-256's digest is the block size PBKDF2 counts in")
+    test.assert_eq(scrpbkdf2.SCR_PBKDF2_HASH_BYTES, 32)
+
+    test.case("and the ceiling is RFC 8018's (2^32 - 1) * 32")
+    test.assert_eq(scrpbkdf2.SCR_PBKDF2_OUT_BYTES_MOST, 137438953440)
+
+@test
+fn test_blocks_for_rounds_up() [io]
+    test.case("a key that fits in one digest is one block")
+    test.assert_eq(scrpbkdf2.blocks_for(1), 1)
+    test.assert_eq(scrpbkdf2.blocks_for(32), 1)
+
+    test.case("and one byte more is two, because the last block is truncated")
+    test.assert_eq(scrpbkdf2.blocks_for(33), 2)
+    test.assert_eq(scrpbkdf2.blocks_for(64), 2)
+
+    test.case("scrypt's own first call asks for 128 * r * p")
+    // At r = 8, p = 16 that is 16384 bytes, which is 512 chains.
+    test.assert_eq(scrpbkdf2.blocks_for(16384), 512)
+
+@test
+fn test_the_rfcs_two_pbkdf2_vectors() [io]
+    test.case("PBKDF2-HMAC-SHA256(passwd, salt, 1, 64) — section 8")
+    match scrpbkdf2.derive_into(bytes.from_str("passwd"), bytes.from_str("salt"), 1, bytes.zeros(64))
+        Ok(k)  => test.assert_eq(bytes.to_hex(k), PBKDF2_PASSWD_SALT_1)
+        Err(_) => test.assert(false)
+
+    test.case("PBKDF2-HMAC-SHA256(Password, NaCl, 80000, 64) — section 8")
+    // Eighty thousand iterations, which is the vector that catches an
+    // implementation that folded the iteration loop the wrong way.
+    match scrpbkdf2.derive_into(bytes.from_str("Password"), bytes.from_str("NaCl"), 80000, bytes.zeros(64))
+        Ok(k)  => test.assert_eq(bytes.to_hex(k), PBKDF2_PASSWORD_NACL_80000)
+        Err(_) => test.assert(false)
+
+@test
+fn test_the_block_function_is_one_based() [io]
+    test.case("block 1 is the first 32 bytes of the derived key")
+    // The off-by-one a port makes: RFC 8018 section 5.2 numbers blocks
+    // from ONE and appends the counter as four BIG-endian bytes.  A
+    // zero-based loop produces a key that agrees with nobody.
+    match scrpbkdf2.block_into(bytes.from_str("passwd"), bytes.from_str("salt"), 1, 1, bytes.zeros(32))
+        Ok(b)  =>
+            match scrpbkdf2.derive_into(bytes.from_str("passwd"), bytes.from_str("salt"), 1, bytes.zeros(64))
+                Ok(k)  => test.assert_eq(bytes.to_hex(b), bytes.to_hex(bytes.slice(k, 0, 32)))
+                Err(_) => test.assert(false)
+        Err(_) => test.assert(false)
+
+    test.case("block 2 is the second 32")
+    match scrpbkdf2.block_into(bytes.from_str("passwd"), bytes.from_str("salt"), 1, 2, bytes.zeros(32))
+        Ok(b)  =>
+            match scrpbkdf2.derive_into(bytes.from_str("passwd"), bytes.from_str("salt"), 1, bytes.zeros(64))
+                Ok(k)  => test.assert_eq(bytes.to_hex(b), bytes.to_hex(bytes.slice(k, 32, 64)))
+                Err(_) => test.assert(false)
+        Err(_) => test.assert(false)
+
+@test
+fn test_the_last_block_is_truncated_and_not_padded() [io]
+    test.case("a 33-byte key is the 64-byte key's first 33 bytes")
+    match scrpbkdf2.derive_into(bytes.from_str("passwd"), bytes.from_str("salt"), 1, bytes.zeros(33))
+        Ok(k)  =>
+            test.assert_eq(bytes.len(k), 33)
+            test.assert_eq(bytes.to_hex(k), str_prefix(PBKDF2_PASSWD_SALT_1, 66))
+        Err(_) => test.assert(false)
+
+// The first `n` characters of a hex string — a local helper so the
+// assertion above reads as the claim it makes.
+fn str_prefix(s: Str, n: Int) -> Str
+    match bytes.from_hex(s)
+        Some(b) => bytes.to_hex(bytes.slice(b, 0, n / 2))
+        None    => ""
+
+@test
+fn test_the_refusals_name_the_real_limits() [io]
+    test.case("a zero-length derived key is refused")
+    match scrpbkdf2.check_dk_len(0)
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+    test.case("and a plausible one is not")
+    match scrpbkdf2.check_dk_len(64)
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+
+    test.case("a zero iteration count is refused")
+    // Unreachable through scrypt, which passes 1 both times, and
+    // reachable by a caller using this module directly.
+    match scrpbkdf2.check_iterations(0)
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+    match scrpbkdf2.check_iterations(1)
+        Some(_) => test.assert(false)
+        None    => test.assert(true)

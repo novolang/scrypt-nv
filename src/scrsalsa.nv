@@ -1,0 +1,185 @@
+// scrsalsa.nv — the Salsa20/8 core, in word algebra with no `Bytes`
+// and no `Str` anywhere in the module.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// WHY THE MODULE IS `scrsalsa` AND NOT `salsa20`.  What RFC 7914 uses
+// is not the Salsa20 STREAM CIPHER: it is the core function at EIGHT
+// rounds instead of twenty, with no key setup, no nonce and no
+// counter, used as a 64-byte-to-64-byte mixing function.  A module
+// named `salsa20` here would claim a name a real Salsa20 package
+// should have, and would invite a caller to reach for it as a cipher —
+// which at eight rounds it is not.  The type is `ScrSalsa` for the
+// same reason.
+//
+// EIGHT ROUNDS IS NOT A WEAKENING TO NOTICE, and saying so saves a
+// reader a search.  scrypt does not rely on Salsa20/8 being a secure
+// cipher; it relies on it being a fast, non-compressible permutation
+// that forces a memory access per iteration.  The security argument is
+// the memory, not the round count.
+//
+// THIS IS HALF OF WHAT RUNS ON A DEVICE.  Everything here is a
+// `@value` struct, an inline `[Int; 16]` and 32-bit word arithmetic —
+// the set `@tier(embedded)` admits — so a hardware wallet that has to
+// unlock a passphrase-wrapped seed drives the mixing out of its own
+// stack frame.  The `Bytes` half is `scrmix`, one module up.
+//
+// WORDS ARE 32 BITS AND `Int` IS 64, so every sum and every rotation
+// comes back through `mask`.  A missing mask produces plausible
+// numbers for a while and then diverges, which is why `mask` is public
+// and why the tests assert it at the block function.
+//
+// WHAT IS CONSTANT TIME HERE: all of it.  `quarter_round`,
+// `double_round` and `core8` are addition, XOR and rotation by a
+// CONSTANT amount with no branch on data and no data-dependent index.
+// The data-dependent access in scrypt is the `V` lookup, which is in
+// `scrmix` and is deliberate — it is the memory-hardness — and the
+// README says what that does and does not promise.
+
+// ── Sizes ────────────────────────────────────────────────────────────
+
+// The state, in 32-bit words: sixteen.
+pub const SCR_SALSA_WORDS = 16
+
+// The state, in bytes: sixty-four.
+pub const SCR_SALSA_BYTES = 64
+
+// The rounds: EIGHT, as four double rounds.  Salsa20 proper is twenty.
+pub const SCR_SALSA_ROUNDS = 8
+
+// The mask that keeps a word 32 bits wide: 2^32 - 1.
+pub const SCR_WORD_MASK = 0xffffffff
+
+// ── The value ────────────────────────────────────────────────────────
+
+// A 64-byte block, as the sixteen little-endian 32-bit words the core
+// mixes.
+//
+// A `@value` struct, so the sixteen words live in the caller's frame —
+// no cell, no header, no reference count — and `[Int; 16]` inside one
+// is a true inline array (SPEC § 14.4).  A hundred and twenty-eight
+// bytes of stack holds the two blocks BlockMix needs at once.
+//
+// ```novo
+// use scrsalsa
+//
+// fn main() [io]
+//     println("${scrsalsa.word(scrsalsa.zero(), 0)}")           // 0
+// ```
+pub @value
+struct ScrSalsa
+    // The sixteen words, each masked to 32 bits.  Word `i` is bytes
+    // `4*i .. 4*i+3` of the block, LITTLE-endian.
+    w: [Int; 16]
+
+// ── Reading and writing ──────────────────────────────────────────────
+
+// A block of sixteen zero words.
+pub fn zero() -> ScrSalsa []
+    todo("scrypt-nv.scrsalsa.zero")
+
+// Word `i`, for `i` in 0 ..= 15.
+pub fn word(s: ScrSalsa, i: Int) -> Int []
+    todo("scrypt-nv.scrsalsa.word")
+
+// The same block with word `i` set.
+pub fn with_word(s: ScrSalsa, i: Int, v: Int) -> ScrSalsa []
+    todo("scrypt-nv.scrsalsa.with_word")
+
+// Byte `j`, for `j` in 0 ..= 63, read out of the little-endian word
+// that holds it.
+pub fn byte(s: ScrSalsa, j: Int) -> Int []
+    todo("scrypt-nv.scrsalsa.byte")
+
+// The same block with byte `j` set.
+//
+// The function a device filling a block out of flash calls, and the
+// one that keeps `Bytes` out of this module.
+pub fn with_byte(s: ScrSalsa, j: Int, b: Int) -> ScrSalsa []
+    todo("scrypt-nv.scrsalsa.with_byte")
+
+// ── The arithmetic ───────────────────────────────────────────────────
+
+// `x` masked to 32 bits.
+//
+// ```novo
+// use scrsalsa
+//
+// fn main() [io]
+//     println("${scrsalsa.mask(0x1ffffffff)}")
+// ```
+pub fn mask(x: Int) -> Int []
+    todo("scrypt-nv.scrsalsa.mask")
+
+// `x` rotated LEFT by `n` bits, over 32, masked.
+//
+// Left, where BLAKE2 and ChaCha rotate right — Salsa20's own
+// direction, and a detail a port carried over from a neighbouring
+// algorithm gets wrong while everything else looks right.
+//
+// ```novo
+// use scrsalsa
+//
+// fn main() [io]
+//     println("${scrsalsa.rotl(1, 31)}")                        // 2147483648
+// ```
+pub fn rotl(x: Int, n: Int) -> Int []
+    todo("scrypt-nv.scrsalsa.rotl")
+
+// Salsa20's quarter round at lanes `a`, `b`, `c`, `d`: four
+// add-rotate-XOR steps at rotations 7, 9, 13 and 18.
+//
+// Four indices rather than four words in and four out, because a
+// `@value` cannot be a tuple payload — the same shape chacha20-nv's
+// `quarter_round` settled on for the same constraint.  The indices are
+// loop counters, never data.
+//
+// ```novo
+// use scrsalsa
+//
+// fn main() [io]
+//     let s = scrsalsa.with_word(scrsalsa.zero(), 0, 1)
+//     println("${scrsalsa.word(scrsalsa.quarter_round(s, 0, 4, 8, 12), 4)}")
+// ```
+pub fn quarter_round(s: ScrSalsa, a: Int, b: Int, c: Int, d: Int) -> ScrSalsa []
+    todo("scrypt-nv.scrsalsa.quarter_round")
+
+// One double round: the four COLUMN quarter rounds, then the four ROW
+// quarter rounds.
+//
+// Salsa20 mixes columns first and ChaCha20 does not, which is the
+// other thing a port between the two gets wrong.
+pub fn double_round(s: ScrSalsa) -> ScrSalsa []
+    todo("scrypt-nv.scrsalsa.double_round")
+
+// The Salsa20/8 core: four double rounds, then the input added back
+// word by word.
+//
+// THE FEED-FORWARD ADDITION IS NOT OPTIONAL.  Without it the core is a
+// permutation and the whole construction is invertible, which would
+// let an attacker walk the `V` array backwards and defeat the memory
+// cost.  It is one line and it is the line.
+//
+// ```novo
+// use scrsalsa
+//
+// fn main() [io]
+//     println("${scrsalsa.word(scrsalsa.core8(scrsalsa.zero()), 0)}")   // 0
+// ```
+pub fn core8(s: ScrSalsa) -> ScrSalsa []
+    todo("scrypt-nv.scrsalsa.core8")
+
+// `a` XOR `b`, word by word.
+//
+// The operation BlockMix does between the running value and the next
+// input block, published because a device driving the mixing itself
+// needs it and because it should not be spelled twice.
+pub fn xor(a: ScrSalsa, b: ScrSalsa) -> ScrSalsa []
+    todo("scrypt-nv.scrsalsa.xor")
+
+// `a` plus `b`, word by word, masked to 32 bits.
+//
+// The feed-forward step of `core8`, published for the same reason.
+pub fn add(a: ScrSalsa, b: ScrSalsa) -> ScrSalsa []
+    todo("scrypt-nv.scrsalsa.add")

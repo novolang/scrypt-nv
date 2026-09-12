@@ -1,0 +1,148 @@
+// scrkdf.nv — scrypt itself: RFC 7914 § 6, over buffers the caller
+// supplies.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// THE WHOLE ALGORITHM, IN FIVE LINES:
+//
+//     B    = PBKDF2-HMAC-SHA256(password, salt, 1, 128 * r * p)
+//     for i in 0 ..< p:  B[i] = scryptROMix(r, B[i], N)
+//     DK   = PBKDF2-HMAC-SHA256(password, B, 1, dkLen)
+//
+// Everything expensive is in the middle line, everything subtle is in
+// `scrmix`, and this module is the assembly.
+//
+// TWO ENTRY POINTS, AND THE DIFFERENCE IS WHO SPLITS THE MEMORY.
+// `derive_into` takes the three buffers by name, which is what a
+// caller with a static arena or a device with three regions wants.
+// `derive_with_scratch_into` takes ONE buffer of
+// `scrparams.total_bytes(p)` and splits it, which is what everybody
+// else wants.  Neither allocates.
+//
+// NOTHING HERE ZEROES ANYTHING, and that is a decision a caller has to
+// know about.  `B` holds key material for the whole derivation and
+// `V` holds N mixing blocks derived from the password; when the call
+// returns, both still do.  A `core` package cannot know whether the
+// caller's buffer is on a stack about to be overwritten, in a pool
+// about to be reused, or in a memory-mapped file — so wiping is the
+// caller's, and the README says it in the place a caller decides.
+//
+// THE SALT IS WHATEVER THE CALLER SAYS IT IS.  scrypt does not define
+// domain separation, and the formats that use it add their own: age
+// prefixes the literal `age-encryption.org/v1/scrypt` to its sixteen
+// random bytes, so an age passphrase hash is not usable as any other
+// scrypt hash.  That prefixing is age-nv's, in `agescrypt.kdf_salt`,
+// and this package takes the finished salt.
+
+use std.bytes
+use scrparams
+
+// The derived key, into `out`, with the three buffers named.
+//
+// `b` must be `scrparams.b_bytes(p)` long, `v` `scrparams.v_bytes(p)`
+// and `xy` `scrparams.xy_bytes(p)`; a short one is
+// `ScrBufferTooSmall` carrying the RFC's own name for it and both
+// sizes, and nothing is derived.  The derived key's length is `out`'s
+// length, and the answer is the written prefix.
+//
+// CALL `scrparams.check` AND `scrparams.check_memory` FIRST.  This
+// function will refuse an illegal parameter set, but by then the
+// caller has already allocated the buffers — and allocating them is
+// the thing an untrusted work factor is trying to make happen.
+//
+// ```novo
+// use std.bytes
+// use scrkdf
+// use scrparams
+//
+// fn main() [io]
+//     let p = scrparams.params(4, 1, 1)
+//     let b = bytes.zeros(scrparams.b_bytes(p))
+//     let v = bytes.zeros(scrparams.v_bytes(p))
+//     let xy = bytes.zeros(scrparams.xy_bytes(p))
+//     match scrkdf.derive_into(p, bytes.from_str("pw"), bytes.from_str("salt"), b, v, xy, bytes.zeros(32))
+//         Ok(k) => println("${bytes.len(k)}")                  // 32
+//         Err(_) => println("refused")
+// ```
+pub fn derive_into(p: ScrParams, password: Bytes, salt: Bytes, b: Bytes, v: Bytes, xy: Bytes,
+                   out: Bytes) -> Result<Bytes, ScrError> []
+    todo("scrypt-nv.scrkdf.derive_into")
+
+// The derived key, into `out`, out of ONE scratch buffer.
+//
+// `scratch` must be `scrparams.total_bytes(p)` long, and this splits
+// it into `B`, `V` and `XY` in that order.  The one call for a caller
+// who has one allocator and one number to give it.
+//
+// ```novo
+// use std.bytes
+// use scrkdf
+// use scrparams
+//
+// fn main() [io]
+//     let p = scrparams.params(4, 1, 1)
+//     let scratch = bytes.zeros(scrparams.total_bytes(p))
+//     match scrkdf.derive_with_scratch_into(p, bytes.from_str("pw"), bytes.from_str("salt"), scratch, bytes.zeros(32))
+//         Ok(k) => println("${bytes.len(k)}")                  // 32
+//         Err(_) => println("refused")
+// ```
+pub fn derive_with_scratch_into(p: ScrParams, password: Bytes, salt: Bytes, scratch: Bytes,
+                                out: Bytes) -> Result<Bytes, ScrError> []
+    todo("scrypt-nv.scrkdf.derive_with_scratch_into")
+
+// Whether the three buffers are big enough for these parameters.
+//
+// The check `derive_into` makes, published so a caller can size its
+// arena once at start-up rather than discovering the answer on a
+// request.
+//
+// ```novo
+// use std.bytes
+// use scrkdf
+// use scrparams
+//
+// fn main() [io]
+//     let p = scrparams.params(4, 1, 1)
+//     match scrkdf.check_buffers(p, bytes.zeros(scrparams.b_bytes(p)), bytes.zeros(scrparams.v_bytes(p)), bytes.zeros(scrparams.xy_bytes(p)))
+//         Some(_) => println("too small")
+//         None => println("ok")
+// ```
+pub fn check_buffers(p: ScrParams, b: Bytes, v: Bytes, xy: Bytes) -> ?ScrError []
+    todo("scrypt-nv.scrkdf.check_buffers")
+
+// Whether one scratch buffer is big enough.
+//
+// ```novo
+// use std.bytes
+// use scrkdf
+// use scrparams
+//
+// fn main() [io]
+//     let p = scrparams.params(4, 1, 1)
+//     match scrkdf.check_scratch(p, bytes.zeros(scrparams.total_bytes(p)))
+//         Some(_) => println("too small")
+//         None => println("ok")
+// ```
+pub fn check_scratch(p: ScrParams, scratch: Bytes) -> ?ScrError []
+    todo("scrypt-nv.scrkdf.check_scratch")
+
+// Every check a caller should make before allocating, in one call:
+// the parameters are legal AND the derivation fits in `most` bytes.
+//
+// THE FUNCTION age-nv's PASSPHRASE READER WANTS.  An age header
+// carries a work factor in the clear, and the reader's rule is "refuse
+// a file that asks for more than I am willing to spend" — which is
+// this, answered before a buffer exists.
+//
+// ```novo
+// use scrkdf
+// use scrparams
+//
+// fn main() [io]
+//     match scrkdf.check_affordable(scrparams.params(30, 8, 1), 67108864)
+//         Some(_) => println("refused, and nothing was allocated")
+//         None => println("go ahead")
+// ```
+pub fn check_affordable(p: ScrParams, most: Int) -> ?ScrError []
+    todo("scrypt-nv.scrkdf.check_affordable")

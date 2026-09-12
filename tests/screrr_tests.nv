@@ -1,0 +1,48 @@
+// screrr_tests.nv — the error type, whose shape is the package's
+// argument: almost every arm is about memory.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: scrypt-nv.screrr.<fn>`.
+// That is the expected result until the bodies land.
+
+use std.test
+use screrr
+
+@test
+fn test_every_arm_says_something_a_caller_can_act_on() [io]
+    test.case("a description is not empty")
+    test.assert(screrr.describe(ScrWorkFactorOutOfRange(40, 20)) != "")
+    test.assert(screrr.describe(ScrBlockFactorOutOfRange(0)) != "")
+    test.assert(screrr.describe(ScrParallelismOutOfRange(0, 16777215)) != "")
+    test.assert(screrr.describe(ScrMemoryTooLarge(1073741824, 67108864)) != "")
+    test.assert(screrr.describe(ScrBufferTooSmall("V", 2048, 128)) != "")
+    test.assert(screrr.describe(ScrDerivedKeyLengthOutOfRange(0, 137438953440)) != "")
+    test.assert(screrr.describe(ScrIterationsOutOfRange(0)) != "")
+
+    test.case("two different sizes do not describe to the same sentence")
+    test.assert(screrr.describe(ScrMemoryTooLarge(1073741824, 67108864))
+                != screrr.describe(ScrMemoryTooLarge(2147483648, 67108864)))
+
+    test.case("a buffer refusal names WHICH buffer, in the RFC's own letters")
+    test.assert(screrr.describe(ScrBufferTooSmall("V", 2048, 128))
+                != screrr.describe(ScrBufferTooSmall("XY", 2048, 128)))
+
+@test
+fn test_the_error_trait_and_the_free_function_agree() [io]
+    test.case("`message` is what `describe` answers")
+    let e = ScrBufferTooSmall("B", 128, 0)
+    test.assert_eq(e.message(), screrr.describe(e))
+
+@test
+fn test_a_cost_refusal_is_told_apart_from_a_mistake() [io]
+    test.case("only the memory ceiling is a cost refusal")
+    // The distinction a caller reports differently: every other arm
+    // means the call was built wrong, and this one means the call was
+    // built right and this machine still says no.
+    test.assert(screrr.is_cost_refusal(ScrMemoryTooLarge(1073741824, 67108864)))
+    test.assert(not screrr.is_cost_refusal(ScrWorkFactorOutOfRange(40, 20)))
+    test.assert(not screrr.is_cost_refusal(ScrBlockFactorOutOfRange(0)))
+    test.assert(not screrr.is_cost_refusal(ScrParallelismOutOfRange(0, 16777215)))
+    test.assert(not screrr.is_cost_refusal(ScrBufferTooSmall("V", 2048, 128)))
+    test.assert(not screrr.is_cost_refusal(ScrDerivedKeyLengthOutOfRange(0, 137438953440)))
+    test.assert(not screrr.is_cost_refusal(ScrIterationsOutOfRange(0)))

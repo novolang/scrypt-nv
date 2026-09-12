@@ -1,0 +1,180 @@
+// scrkdf_tests.nv — scrypt end to end, against RFC 7914 § 11's own
+// vectors, and the exact call age-nv will make.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: scrypt-nv.<module>.<fn>`.
+// That is the expected result until the bodies land.
+//
+// THE VECTORS ARE THE STANDARD'S.  § 11 prints four, and three of them
+// are here.  THE FOURTH IS DELIBERATELY NOT RUN: it is
+// N = 2^20, r = 8, p = 1, which asks for a gibibyte of `V`, and a test
+// suite that allocated a gibibyte on every sweep would be charging the
+// project for a number it already knows.  What is asserted about it
+// instead is its PRICE — which is the package's own load-bearing claim
+// working: the cost of a parameter set is arithmetic, available
+// without running anything.  The implementation lane runs it once by
+// hand.
+//
+// A KDF THAT IS SUBTLY WRONG IS INVISIBLE FROM THE OUTSIDE: it returns
+// the right number of bytes, it verifies against itself, and it is
+// simply not the function anybody else computes.  A file encrypted
+// under it can never be opened by another implementation, and nothing
+// says so until somebody tries.
+
+use std.bytes
+use std.test
+use scrkdf
+use scrparams
+
+// RFC 7914 § 11, vector 1: scrypt("", "", N=16, r=1, p=1, dkLen=64).
+const SCRYPT_EMPTY_16_1_1: Str = "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906"
+
+// RFC 7914 § 11, vector 2: scrypt("password", "NaCl", N=1024, r=8, p=16, dkLen=64).
+const SCRYPT_PASSWORD_NACL_1024_8_16: Str = "fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640"
+
+// RFC 7914 § 11, vector 3: scrypt("pleaseletmein", "SodiumChloride",
+// N=16384, r=8, p=1, dkLen=64).
+const SCRYPT_PLEASELETMEIN_16384_8_1: Str = "7023bdcb3afd7348461c06cd81fd38ebfda8fbba904f8e3ea9b543f6545da1f2d5432955613f0fcf62d49705242a9af9e61e85dc0d651e40dfcf017b45575887"
+
+// The derived key, out of one scratch buffer sized by the package
+// itself — the shape every caller in the tests below uses, written
+// once.
+fn derive(p: ScrParams, password: Str, salt: Str) -> Result<Bytes, ScrError>
+    scrkdf.derive_with_scratch_into(p, bytes.from_str(password), bytes.from_str(salt),
+                                    bytes.zeros(scrparams.total_bytes(p)), bytes.zeros(64))
+
+@test
+fn test_rfc_7914_section_11_vector_1() [io]
+    test.case("scrypt(empty, empty, N=16, r=1, p=1, 64 bytes)")
+    match derive(scrparams.params(4, 1, 1), "", "")
+        Ok(k)  => test.assert_eq(bytes.to_hex(k), SCRYPT_EMPTY_16_1_1)
+        Err(_) => test.assert(false)
+
+@test
+fn test_rfc_7914_section_11_vector_2() [io]
+    test.case("scrypt(password, NaCl, N=1024, r=8, p=16, 64 bytes)")
+    // The only published vector with p above 1, so it is the only one
+    // that exercises ROMix running more than once over the same B.
+    match derive(scrparams.params(10, 8, 16), "password", "NaCl")
+        Ok(k)  => test.assert_eq(bytes.to_hex(k), SCRYPT_PASSWORD_NACL_1024_8_16)
+        Err(_) => test.assert(false)
+
+@test
+fn test_rfc_7914_section_11_vector_3() [io]
+    test.case("scrypt(pleaseletmein, SodiumChloride, N=16384, r=8, p=1, 64 bytes)")
+    // The interactive parameter set, and the one a real program uses.
+    match derive(scrparams.interactive(), "pleaseletmein", "SodiumChloride")
+        Ok(k)  => test.assert_eq(bytes.to_hex(k), SCRYPT_PLEASELETMEIN_16384_8_1)
+        Err(_) => test.assert(false)
+
+@test
+fn test_rfc_7914_section_11_vector_4_is_priced_and_not_run() [io]
+    test.case("the fourth vector's parameters cost a gibibyte, and that is a number")
+    // N = 2^20, r = 8, p = 1.  The package answers the price without
+    // allocating anything, which is the whole load-bearing claim; a
+    // suite that ran it would spend a gibibyte per sweep to learn
+    // nothing the other three do not already say.
+    let p = scrparams.sensitive()
+    test.assert_eq(scrparams.v_bytes(p), 1073741824)
+    test.assert_eq(scrparams.b_bytes(p), 1024)
+    test.assert_eq(scrparams.xy_bytes(p), 2048)
+    test.assert_eq(scrparams.total_bytes(p), 1073744896)
+
+    test.case("and a caller with a 64 MiB budget declines it, having spent nothing")
+    match scrkdf.check_affordable(p, 67108864)
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+@test
+fn test_the_three_buffer_form_is_the_same_function() [io]
+    test.case("naming the buffers and handing over one scratch agree")
+    let p = scrparams.params(4, 1, 1)
+    match scrkdf.derive_into(p, bytes.from_str(""), bytes.from_str(""),
+                             bytes.zeros(scrparams.b_bytes(p)),
+                             bytes.zeros(scrparams.v_bytes(p)),
+                             bytes.zeros(scrparams.xy_bytes(p)),
+                             bytes.zeros(64))
+        Ok(k)  => test.assert_eq(bytes.to_hex(k), SCRYPT_EMPTY_16_1_1)
+        Err(_) => test.assert(false)
+
+    test.case("the derived key's length is the output buffer's length")
+    match scrkdf.derive_with_scratch_into(p, bytes.from_str(""), bytes.from_str(""),
+                                          bytes.zeros(scrparams.total_bytes(p)),
+                                          bytes.zeros(32))
+        Ok(k)  => test.assert_eq(bytes.len(k), 32)
+        Err(_) => test.assert(false)
+
+@test
+fn test_the_buffer_checks_run_before_anything_is_derived() [io]
+    test.case("buffers at the package's own sizes are accepted")
+    let p = scrparams.params(4, 1, 1)
+    match scrkdf.check_buffers(p, bytes.zeros(scrparams.b_bytes(p)),
+                               bytes.zeros(scrparams.v_bytes(p)),
+                               bytes.zeros(scrparams.xy_bytes(p)))
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+
+    test.case("one scratch at total_bytes is accepted")
+    match scrkdf.check_scratch(p, bytes.zeros(scrparams.total_bytes(p)))
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+
+    test.case("a scratch one byte short is refused")
+    match scrkdf.check_scratch(p, bytes.zeros(scrparams.total_bytes(p) - 1))
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+    test.case("and so is a short B, with the RFC's own name for it")
+    match scrkdf.check_buffers(p, bytes.zeros(0), bytes.zeros(scrparams.v_bytes(p)),
+                               bytes.zeros(scrparams.xy_bytes(p)))
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+    test.case("deriving into a short scratch refuses rather than truncating")
+    match scrkdf.derive_with_scratch_into(p, bytes.from_str(""), bytes.from_str(""),
+                                          bytes.zeros(64), bytes.zeros(64))
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)
+
+@test
+fn test_check_affordable_is_both_questions_at_once() [io]
+    test.case("legal and affordable passes")
+    match scrkdf.check_affordable(scrparams.interactive(), 67108864)
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+
+    test.case("legal and unaffordable is refused")
+    match scrkdf.check_affordable(scrparams.params(30, 8, 1), 67108864)
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+    test.case("illegal is refused whatever the budget")
+    match scrkdf.check_affordable(scrparams.params(20, 1, 1), 1099511627776)
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+@test
+fn test_the_call_age_nv_will_make() [io]
+    test.case("age's passphrase recipient: N = 2^work_factor, r = 8, p = 1, 32 bytes out")
+    // age-nv's `agescrypt` fixes r = 8 and p = 1 and carries the work
+    // factor in the stanza; its `AGE_SCRYPT_DEFAULT_WORK_FACTOR` is 18.
+    // The salt it passes is `age-encryption.org/v1/scrypt` followed by
+    // sixteen random bytes — that prefixing is `agescrypt.kdf_salt`'s
+    // and this package takes the finished salt.
+    let p = scrparams.params(18, 8, 1)
+    test.assert_eq(scrparams.r(p), 8)
+    test.assert_eq(scrparams.parallelism(p), 1)
+    test.assert_eq(scrparams.memory_bytes(p), 268435456)
+
+    test.case("and agescrypt.memory_bytes is scrparams.memory_bytes with r and p fixed")
+    // 1024 * 2^18 — the number age-nv computes today because the
+    // primitive did not exist to compute it.
+    test.assert_eq(scrparams.memory_bytes(p), 1024 * 262144)
+
+    test.case("the work-factor rule age imposes on an untrusted file is check_memory")
+    // `agescrypt.check_work_factor(p, most)` at age's layer is this
+    // at the primitive's, and the reason both exist is that an age
+    // header carries the work factor in the clear.
+    match scrkdf.check_affordable(scrparams.params(32, 8, 1), 1073741824)
+        Some(_) => test.assert(true)
+        None    => test.assert(false)

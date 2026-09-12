@@ -1,0 +1,305 @@
+// scrparams.nv — the parameters, and the arithmetic that prices them.
+// This is the load-bearing interface of the package.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// THE MEMORY IS THE CALLER'S, AND IT IS PRICED BEFORE IT IS SPENT.
+// That sentence is the whole design.  A `core` package allocates
+// nothing, so every byte scrypt mixes is a buffer the caller already
+// holds — and the only way a caller can hold the right one is if the
+// package will say, in advance and without running anything, exactly
+// how big it has to be.  The four size functions below are that, and
+// `check_memory` is the refusal a reader of an untrusted file makes
+// with them.
+//
+// WHY THAT MATTERS MORE HERE THAN IN AN ORDINARY CODEC.  scrypt is
+// memory-hard on purpose: the work factor IS a request for memory, and
+// RFC 7914 puts no ceiling on it.  A passphrase-encrypted file carries
+// its own work factor in the clear, so a reader that derives first and
+// asks questions later can be handed a header saying `2^40` and will
+// try to allocate a terabyte.  That is a denial of service with a
+// specification behind it, and the only fix is for the sizing to be a
+// separate, cheap, total function — which is what this module is.
+// age-nv's `agescrypt.check_work_factor` is exactly this rule at that
+// package's layer, and it exists because the primitive did not yet.
+//
+// N IS A POWER OF TWO AND THE PARAMETER IS THE EXPONENT.  § 6 requires
+// N to be a power of 2 greater than 1, and `ScrParams` stores `log_n`
+// rather than `n` so that a wrong N cannot be written down.  Every
+// format that carries scrypt parameters stores the exponent for the
+// same reason: age's stanza calls it the work factor, the `scrypt(1)`
+// file header stores `logN` in one byte, and a PHC string writes `ln`.
+// `n(p)` is the derived value, and it is the one the mixing loop uses.
+
+// ── The fixed sizes ──────────────────────────────────────────────────
+
+// A Salsa20 block, in bytes: sixty-four.  The unit everything here is
+// counted in.
+pub const SCR_SALSA_BLOCK_BYTES = 64
+
+// The blocks one mixing unit holds, per unit of `r`: two.  So a mixing
+// block is 128 * r bytes, which is the number in every size below.
+pub const SCR_BLOCKS_PER_R = 2
+
+// PBKDF2's iteration count inside scrypt: ONE, both times.
+//
+// Published because it surprises people who expect a KDF's iteration
+// count to be the cost knob.  In scrypt it is not: the cost is the
+// mixing, and stretching the two PBKDF2 calls would add time without
+// adding memory, which is the property scrypt exists to have.
+pub const SCR_PBKDF2_ITERATIONS = 1
+
+// ── The parameters ───────────────────────────────────────────────────
+
+// RFC 7914 § 6's three parameters, as a value.
+//
+// A `@value` struct of three `Int`s, so it lives in the caller's frame
+// and a device reads one out of a header without an allocation.
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     let p = scrparams.params(14, 8, 1)
+//     println("${scrparams.n(p)}")                    // 16384
+// ```
+pub @value
+struct ScrParams
+    // The CPU/memory cost exponent: N is 2 to this.  The number a file
+    // format stores, and the number a caller compares against a limit.
+    log_n: Int
+    // The block-size factor `r`.  One mixing block is 128 * r bytes.
+    r: Int
+    // The parallelism `p`: how many mixing blocks are processed
+    // independently.  Raises the cost in time and in memory both,
+    // which is why it is not a threading knob.
+    p: Int
+
+// ── Building and reading ─────────────────────────────────────────────
+
+// The parameters from a work factor, a block-size factor and a
+// parallelism.
+//
+// Trusts its arguments: `check` is what refuses an illegal set, and it
+// is separate because `ScrParams` is a `@value` and an unboxed struct
+// may not be a `Result` payload (SPEC § 14.5).
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     println("${scrparams.log_n(scrparams.params(18, 8, 1))}")   // 18
+// ```
+pub fn params(log_n: Int, r: Int, p: Int) -> ScrParams []
+    todo("scrypt-nv.scrparams.params")
+
+// The work factor: the exponent, not N.
+pub fn log_n(p: ScrParams) -> Int []
+    todo("scrypt-nv.scrparams.log_n")
+
+// N: two to the work factor.
+//
+// The value the ROMix loop indexes with, and the one a caller should
+// never have to compute.
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     println("${scrparams.n(scrparams.params(10, 1, 1))}")       // 1024
+// ```
+pub fn n(p: ScrParams) -> Int []
+    todo("scrypt-nv.scrparams.n")
+
+// The block-size factor `r`.
+pub fn r(p: ScrParams) -> Int []
+    todo("scrypt-nv.scrparams.r")
+
+// The parallelism `p`.
+//
+// Named `parallelism` rather than `p` because the parameter set itself
+// is conventionally called `p` in every signature here, and a function
+// named for both would be unreadable at the call site.
+pub fn parallelism(p: ScrParams) -> Int []
+    todo("scrypt-nv.scrparams.parallelism")
+
+// The same parameters at another work factor.
+//
+// The call a program makes when it re-derives a stored hash at today's
+// cost rather than the cost it was made at.
+pub fn with_log_n(p: ScrParams, log_n: Int) -> ScrParams []
+    todo("scrypt-nv.scrparams.with_log_n")
+
+// ── The two published parameter sets ─────────────────────────────────
+
+// N = 2^14, r = 8, p = 1: 16 MiB, and the set almost everything uses.
+//
+// It is the scrypt paper's own "interactive" figure and what age,
+// `scrypt(1)` and most key stores settle near.  Published as a
+// function rather than left to a caller's judgement because the
+// literature's numbers are from 2009 and a caller reading them for the
+// first time has no way to tell which are still current.
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     println("${scrparams.memory_bytes(scrparams.interactive())}")   // 16777216
+// ```
+pub fn interactive() -> ScrParams []
+    todo("scrypt-nv.scrparams.interactive")
+
+// N = 2^20, r = 8, p = 1: 1 GiB, for a key a person unlocks rarely.
+//
+// A gigabyte is not a typo and not a default: it is what the paper
+// proposes for a file that is decrypted seldom and must resist an
+// attacker with hardware.  A caller choosing it has to have somewhere
+// to put a gigabyte, which `memory_bytes` says before anything runs.
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     println("${scrparams.log_n(scrparams.sensitive())}")            // 20
+// ```
+pub fn sensitive() -> ScrParams []
+    todo("scrypt-nv.scrparams.sensitive")
+
+// ── The sizing, which is the point ───────────────────────────────────
+
+// One mixing block: 128 * r bytes.
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     println("${scrparams.block_bytes(scrparams.params(14, 8, 1))}")  // 1024
+// ```
+pub fn block_bytes(p: ScrParams) -> Int []
+    todo("scrypt-nv.scrparams.block_bytes")
+
+// The `B` buffer: 128 * r * p bytes.
+//
+// PBKDF2's first call fills it, ROMix rewrites each of its `p` blocks
+// in place, and PBKDF2's second call reads it back.  It is the buffer
+// that holds key material longest, and the README says so where a
+// caller decides what to zero afterwards.
+pub fn b_bytes(p: ScrParams) -> Int []
+    todo("scrypt-nv.scrparams.b_bytes")
+
+// The `V` buffer: 128 * r * N bytes.
+//
+// THE MEMORY-HARDNESS, as a number.  This is the array ROMix fills and
+// then reads back at data-dependent indices, and it is what an
+// attacker has to have too.  Every other buffer here is a rounding
+// error beside it.
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     println("${scrparams.v_bytes(scrparams.params(14, 8, 1))}")      // 16777216
+// ```
+pub fn v_bytes(p: ScrParams) -> Int []
+    todo("scrypt-nv.scrparams.v_bytes")
+
+// The `XY` scratch: 256 * r bytes — two mixing blocks.
+//
+// ROMix needs one block in hand and one to build, and BlockMix cannot
+// work in place because it interleaves its output.  The reference
+// implementation calls the pair `XY` and this package keeps the name.
+pub fn xy_bytes(p: ScrParams) -> Int []
+    todo("scrypt-nv.scrparams.xy_bytes")
+
+// Every byte the derivation needs: `b_bytes` + `v_bytes` + `xy_bytes`.
+//
+// The one number a caller with a single scratch buffer allocates, and
+// the one `scrkdf.derive_with_scratch_into` splits.
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     println("${scrparams.total_bytes(scrparams.params(10, 1, 1))}")
+// ```
+pub fn total_bytes(p: ScrParams) -> Int []
+    todo("scrypt-nv.scrparams.total_bytes")
+
+// The memory a caller should price the derivation at: `v_bytes`.
+//
+// The same number as `v_bytes` under another name, because the
+// question "how much memory does this cost" and the question "how big
+// is V" are the same question and a caller asking the first should not
+// have to know the second.  age-nv's `agescrypt.memory_bytes` is this
+// function with r and p fixed.
+pub fn memory_bytes(p: ScrParams) -> Int []
+    todo("scrypt-nv.scrparams.memory_bytes")
+
+// ── The limits ───────────────────────────────────────────────────────
+
+// The largest work factor legal at this `r`: RFC 7914 § 6 requires
+// N < 2^(128 * r / 8), so the exponent stops at 16 * r - 1.
+//
+// A FUNCTION OF `r`, which is the part a caller does not expect: at
+// r = 1 the largest legal N is 2^15, and a program that hard-coded
+// "log N up to 20" produces an illegal parameter set at small r.
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     println("${scrparams.log_n_most(1)}")                           // 15
+// ```
+pub fn log_n_most(r: Int) -> Int []
+    todo("scrypt-nv.scrparams.log_n_most")
+
+// The largest parallelism legal at this `r`: § 6's
+// ((2^32 - 1) * 32) / (128 * r).
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     println("${scrparams.parallelism_most(8) > 0}")                 // true
+// ```
+pub fn parallelism_most(r: Int) -> Int []
+    todo("scrypt-nv.scrparams.parallelism_most")
+
+// Whether these parameters are legal at all: the work factor in
+// 1 ..= `log_n_most(r)`, `r` at least 1, `p` in
+// 1 ..= `parallelism_most(r)`.
+//
+// Legal, not affordable — `check_memory` is the second question and a
+// caller reading an untrusted file asks both.
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     match scrparams.check(scrparams.params(20, 1, 1))
+//         Some(_) => println("refused")
+//         None => println("ok")
+// ```
+pub fn check(p: ScrParams) -> ?ScrError []
+    todo("scrypt-nv.scrparams.check")
+
+// Whether the derivation fits in `most` bytes.
+//
+// THE FUNCTION A READER OF SOMEBODY ELSE'S FILE CALLS FIRST.  A
+// work factor arrives in the clear in every format that stores one, so
+// the number that decides how much memory to spend is chosen by
+// whoever wrote the file.  This compares `total_bytes` against a
+// ceiling the CALLER picked and answers `ScrMemoryTooLarge` with both
+// numbers; nothing is allocated and nothing is derived.
+//
+// ```novo
+// use scrparams
+//
+// fn main() [io]
+//     match scrparams.check_memory(scrparams.params(30, 8, 1), 67108864)
+//         Some(_) => println("too expensive, and nothing was spent finding out")
+//         None => println("affordable")
+// ```
+pub fn check_memory(p: ScrParams, most: Int) -> ?ScrError []
+    todo("scrypt-nv.scrparams.check_memory")

@@ -1,0 +1,140 @@
+// scrmix_tests.nv — BlockMix and ROMix over a caller's buffers.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: scrypt-nv.scrmix.<fn>`.
+// That is the expected result until the bodies land.
+//
+// WHERE THE RFC'S OWN VECTORS GO.  RFC 7914 § 7, § 9 and § 10 print a
+// 64-byte Salsa20/8 input and output, a 256-byte BlockMix pair, and a
+// 256-byte ROMix pair, as tables of hexadecimal words.  Transcribing
+// four hundred bytes of table into a source file is how a wrong
+// constant gets published, and a wrong constant in a test file is
+// worse than a missing one: it sends an implementer looking for a bug
+// in correct code.  So the implementation lane copies them from the
+// RFC text into this file as its first step, and what is here now is
+// every property that can be asserted WITHOUT them — the sizes, the
+// buffer refusals, the interleave, and the indexing rule.
+//
+// The end-to-end vectors ARE here: `scrkdf_tests.nv` carries three of
+// RFC 7914 § 11's four, which is what actually decides whether this
+// module is right.
+
+use std.bytes
+use std.test
+use scrmix
+use scrparams
+use scrsalsa
+
+@test
+fn test_blocks_move_between_bytes_and_words_little_endian() [io]
+    test.case("a 64-byte block reads back as sixteen little-endian words")
+    match bytes.from_hex("01020304")
+        Some(h) =>
+            let src = bytes.concat([h, bytes.zeros(60)])
+            test.assert_eq(scrsalsa.word(scrmix.salsa_at(src, 0), 0), 0x04030201)
+        None    => test.assert(false)
+
+    test.case("and a written block reads back as the bytes it came from")
+    let s = scrsalsa.with_word(scrsalsa.zero(), 0, 0x04030201)
+    let dst = scrmix.put_salsa(bytes.zeros(64), 0, s)
+    test.assert_eq(scrsalsa.word(scrmix.salsa_at(dst, 0), 0), 0x04030201)
+    test.assert_eq(bytes.len(dst), 64)
+
+    test.case("an offset reads the block that starts there, not the first one")
+    let two = scrmix.put_salsa(bytes.zeros(128), 64, s)
+    test.assert_eq(scrsalsa.word(scrmix.salsa_at(two, 64), 0), 0x04030201)
+    test.assert_eq(scrsalsa.word(scrmix.salsa_at(two, 0), 0), 0)
+
+@test
+fn test_xor_into_is_romixs_t_equals_x_xor_v_step() [io]
+    test.case("XORing a buffer with itself zeroes it")
+    match scrmix.xor_into(bytes.zeros(64), 0, bytes.zeros(64), 0, 64)
+        Ok(n)  => test.assert_eq(n, 64)
+        Err(_) => test.assert(false)
+
+    test.case("a length past either buffer is refused rather than truncated")
+    match scrmix.xor_into(bytes.zeros(64), 0, bytes.zeros(64), 0, 128)
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)
+
+@test
+fn test_block_mix_writes_a_whole_mixing_block() [io]
+    test.case("the answer is 128 * r, which is what a caller advances by")
+    match scrmix.block_mix_into(1, bytes.zeros(128), 0, bytes.zeros(128), 0)
+        Ok(n)  => test.assert_eq(n, 128)
+        Err(_) => test.assert(false)
+    match scrmix.block_mix_into(8, bytes.zeros(1024), 0, bytes.zeros(1024), 0)
+        Ok(n)  => test.assert_eq(n, 1024)
+        Err(_) => test.assert(false)
+
+    test.case("a destination with no room is refused and nothing is written")
+    match scrmix.block_mix_into(8, bytes.zeros(1024), 0, bytes.zeros(128), 0)
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)
+
+    test.case("and so is a source that does not hold 2r blocks")
+    match scrmix.block_mix_into(8, bytes.zeros(128), 0, bytes.zeros(1024), 0)
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)
+
+@test
+fn test_the_v_index_is_a_mask_and_not_a_remainder() [io]
+    test.case("Integerify of an all-zero block is zero")
+    test.assert_eq(scrmix.integerify(1, bytes.zeros(128), 0), 0)
+
+    test.case("the index is the low log_n bits, so it is always in range")
+    // N is a power of two, so `j = Integerify mod N` is a mask — which
+    // is why `ScrParams` stores the exponent.  A remainder would be a
+    // division by a number read out of somebody's file.
+    let p = scrparams.params(10, 1, 1)
+    test.assert(scrmix.index_of(p, bytes.zeros(128), 0) < scrparams.n(p))
+    test.assert(scrmix.index_of(p, bytes.zeros(128), 0) >= 0)
+
+    test.case("Integerify reads the LAST 64-byte block of the mixing block")
+    // At r = 1 a mixing block is two Salsa blocks and the second is
+    // the one that counts — a port that reads the first gets a
+    // different walk through V and a different key.
+    let b = scrmix.put_salsa(bytes.zeros(128), 64,
+        scrsalsa.with_word(scrsalsa.zero(), 0, 7))
+    test.assert_eq(scrmix.integerify(1, b, 0), 7)
+    let front = scrmix.put_salsa(bytes.zeros(128), 0,
+        scrsalsa.with_word(scrsalsa.zero(), 0, 7))
+    test.assert_eq(scrmix.integerify(1, front, 0), 0)
+
+@test
+fn test_romix_takes_the_callers_memory_and_refuses_a_short_one() [io]
+    test.case("V at the RFC's own size is accepted")
+    let p = scrparams.params(4, 1, 1)
+    match scrmix.check_buffers(p, bytes.zeros(scrparams.v_bytes(p)), bytes.zeros(scrparams.xy_bytes(p)))
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+
+    test.case("a V one block short is refused, by name and with both sizes")
+    match scrmix.check_buffers(p, bytes.zeros(scrparams.v_bytes(p) - 128), bytes.zeros(256))
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+    test.case("and so is an XY that cannot hold two mixing blocks")
+    // BlockMix interleaves its output, so it cannot work in place —
+    // XY is two blocks and 256 * r is not negotiable.
+    match scrmix.check_buffers(p, bytes.zeros(scrparams.v_bytes(p)), bytes.zeros(128))
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+    test.case("romix rewrites its block in place and answers 128 * r")
+    match scrmix.romix_into(p, bytes.zeros(128), 0,
+                            bytes.zeros(scrparams.v_bytes(p)), bytes.zeros(256))
+        Ok(n)  => test.assert_eq(n, 128)
+        Err(_) => test.assert(false)
+
+    test.case("it runs at an offset, which is how p blocks share one B")
+    let two = scrparams.params(4, 1, 2)
+    match scrmix.romix_into(two, bytes.zeros(256), 128,
+                            bytes.zeros(scrparams.v_bytes(two)), bytes.zeros(256))
+        Ok(n)  => test.assert_eq(n, 128)
+        Err(_) => test.assert(false)
+
+    test.case("a short V is refused before a byte is written")
+    match scrmix.romix_into(p, bytes.zeros(128), 0, bytes.zeros(128), bytes.zeros(256))
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)

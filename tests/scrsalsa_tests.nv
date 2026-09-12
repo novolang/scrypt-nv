@@ -1,0 +1,122 @@
+// scrsalsa_tests.nv — the Salsa20/8 core, in word algebra.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: scrypt-nv.scrsalsa.<fn>`.
+// That is the expected result until the bodies land.
+//
+// WHAT IS HERE AND WHAT IS NOT.  RFC 7914 § 7 prints a 64-byte input
+// and its Salsa20/8 output, and § 9 and § 10 do the same for BlockMix
+// and ROMix.  Those are byte arrays, so they belong in
+// `scrmix_tests.nv` where there is a `Bytes` to hold them; this file
+// asserts the structure — the word layout, the masking, the rotation
+// direction, the round order and the feed-forward — which is what
+// tells an implementer WHICH line is wrong when § 7 disagrees.
+//
+// THREE THINGS A PORT FROM A NEIGHBOURING CIPHER GETS WRONG, and each
+// has an assertion: Salsa20 rotates LEFT where BLAKE2 and ChaCha20
+// rotate right; Salsa20 mixes COLUMNS first where ChaCha20 does not;
+// and the core ADDS THE INPUT BACK, without which the whole
+// construction is invertible and the memory cost evaporates.
+
+use std.test
+use scrsalsa
+
+@test
+fn test_the_sizes_are_the_eight_round_core_and_not_the_cipher() [io]
+    test.case("sixteen words, 64 bytes, EIGHT rounds")
+    test.assert_eq(scrsalsa.SCR_SALSA_WORDS, 16)
+    test.assert_eq(scrsalsa.SCR_SALSA_BYTES, 64)
+    test.assert_eq(scrsalsa.SCR_SALSA_ROUNDS, 8)
+    test.assert_eq(scrsalsa.SCR_WORD_MASK, 0xffffffff)
+
+@test
+fn test_the_block_is_sixteen_little_endian_words() [io]
+    test.case("a fresh block is zero")
+    let z = scrsalsa.zero()
+    test.assert_eq(scrsalsa.word(z, 0), 0)
+    test.assert_eq(scrsalsa.word(z, 15), 0)
+    test.assert_eq(scrsalsa.byte(z, 63), 0)
+
+    test.case("byte j lives at bits 8*(j mod 4) of word j/4")
+    let w = scrsalsa.with_word(scrsalsa.zero(), 0, 0x04030201)
+    test.assert_eq(scrsalsa.byte(w, 0), 0x01)
+    test.assert_eq(scrsalsa.byte(w, 1), 0x02)
+    test.assert_eq(scrsalsa.byte(w, 3), 0x04)
+
+    test.case("and setting a byte moves the word it belongs to")
+    let b = scrsalsa.with_byte(scrsalsa.zero(), 5, 0xab)
+    test.assert_eq(scrsalsa.word(b, 1), 0xab00)
+    test.assert_eq(scrsalsa.byte(b, 5), 0xab)
+
+@test
+fn test_the_word_arithmetic_is_32_bit() [io]
+    test.case("mask drops everything above bit 31")
+    test.assert_eq(scrsalsa.mask(0x1ffffffff), 0xffffffff)
+    test.assert_eq(scrsalsa.mask(0x100000000), 0)
+
+    test.case("rotl is a LEFT rotate over 32 — not the right rotate its neighbours use")
+    // Salsa20's own direction.  A port that carried a right rotate
+    // over from ChaCha20 or BLAKE2 produces a plausible permutation
+    // that agrees with nothing.
+    test.assert_eq(scrsalsa.rotl(1, 31), 0x80000000)
+    test.assert_eq(scrsalsa.rotl(0x80000000, 1), 1)
+    test.assert_eq(scrsalsa.rotl(0x12345678, 32), 0x12345678)
+    test.assert_eq(scrsalsa.rotl(scrsalsa.rotl(0x12345678, 7), 25), 0x12345678)
+
+@test
+fn test_the_quarter_round_and_the_double_round() [io]
+    test.case("a quarter round moves the three lanes it writes")
+    let s = scrsalsa.with_word(scrsalsa.zero(), 0, 1)
+    let q = scrsalsa.quarter_round(s, 0, 4, 8, 12)
+    test.assert(scrsalsa.word(q, 4) != 0)
+    test.assert_eq(scrsalsa.mask(scrsalsa.word(q, 4)), scrsalsa.word(q, 4))
+
+    test.case("a double round is COLUMNS then ROWS, which is Salsa20's order")
+    // ChaCha20 does the other thing, and a port between the two that
+    // keeps the round function and swaps the order passes nothing.
+    let d = scrsalsa.double_round(s)
+    test.assert(scrsalsa.word(d, 0) != scrsalsa.word(s, 0))
+    test.assert(scrsalsa.word(d, 15) != scrsalsa.word(s, 15))
+
+    test.case("and every word stays inside 32 bits")
+    test.assert_eq(scrsalsa.mask(scrsalsa.word(d, 0)), scrsalsa.word(d, 0))
+    test.assert_eq(scrsalsa.mask(scrsalsa.word(d, 15)), scrsalsa.word(d, 15))
+
+@test
+fn test_the_core_adds_its_input_back() [io]
+    test.case("an all-zero block is a fixed point, because zero plus zero is zero")
+    // Four double rounds over sixteen zeros produce sixteen zeros, and
+    // adding the zero input back leaves them.  The one input for which
+    // the answer can be written down without the RFC's table.
+    test.assert_eq(scrsalsa.word(scrsalsa.core8(scrsalsa.zero()), 0), 0)
+    test.assert_eq(scrsalsa.word(scrsalsa.core8(scrsalsa.zero()), 15), 0)
+
+    test.case("a non-zero block is not, and the result stays masked")
+    let s = scrsalsa.with_word(scrsalsa.zero(), 0, 0x03020100)
+    let c = scrsalsa.core8(s)
+    test.assert(scrsalsa.word(c, 0) != scrsalsa.word(s, 0))
+    test.assert_eq(scrsalsa.mask(scrsalsa.word(c, 0)), scrsalsa.word(c, 0))
+
+    test.case("the feed-forward is what makes the core non-invertible")
+    // Eight rounds alone are a permutation; the addition is what turns
+    // the core into a one-way mixing function, and without it an
+    // attacker walks the V array backwards and the memory cost is
+    // gone.  Asserted as `four double rounds is not the core`.
+    let rounds_only = scrsalsa.double_round(
+        scrsalsa.double_round(scrsalsa.double_round(scrsalsa.double_round(s))))
+    test.assert(scrsalsa.word(c, 0) != scrsalsa.word(rounds_only, 0))
+    test.assert_eq(scrsalsa.word(c, 0), scrsalsa.word(scrsalsa.add(rounds_only, s), 0))
+
+@test
+fn test_xor_and_add_are_word_wise() [io]
+    test.case("a block XORed with itself is zero")
+    let s = scrsalsa.with_word(scrsalsa.zero(), 3, 0xdeadbeef)
+    test.assert_eq(scrsalsa.word(scrsalsa.xor(s, s), 3), 0)
+
+    test.case("and XORed with zero is itself")
+    test.assert_eq(scrsalsa.word(scrsalsa.xor(s, scrsalsa.zero()), 3), 0xdeadbeef)
+
+    test.case("add wraps at 2^32 rather than trapping or keeping the high half")
+    let big = scrsalsa.with_word(scrsalsa.zero(), 0, 0xffffffff)
+    let one = scrsalsa.with_word(scrsalsa.zero(), 0, 1)
+    test.assert_eq(scrsalsa.word(scrsalsa.add(big, one), 0), 0)

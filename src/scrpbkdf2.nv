@@ -1,0 +1,135 @@
+// scrpbkdf2.nv — PBKDF2-HMAC-SHA256, over crypto-nv's HMAC.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// WHY IT IS A MODULE HERE AND WHERE IT BELONGS.  RFC 7914 § 6 calls
+// PBKDF2-HMAC-SHA256 twice — once to expand the password and salt into
+// the `p` mixing blocks, once to squeeze them back down to the derived
+// key — so scrypt cannot be written without it.  crypto-nv 0.1.2
+// publishes `hashing.hmac_sha256` and NO key derivation over it, so
+// the loop has to live somewhere.
+//
+// **A `pbkdf2` row belongs in crypto-nv**, and this module is the
+// argument for it rather than a claim on the name.  PBKDF2 is RFC
+// 8018 § 5.2, it is the KDF behind WPA2, PKCS#12, LUKS, 1Password and
+// half the password columns in the world, and every one of those
+// consumers would otherwise reach it through a package about scrypt.
+// It is published here rather than kept private so that a caller who
+// needs plain PBKDF2 today has it, and so that the eventual move is a
+// deprecation with a name to point at — not a discovery.
+//
+// IT IS PUBLISHED AS `SCR`-PREFIXED ANYWAY, because a public type name
+// is global across the whole assembly and this package should not own
+// `Pbkdf2Error` when a better home exists.
+//
+// scrypt USES ONE ITERATION, BOTH TIMES, and that surprises people who
+// expect an iteration count to be a KDF's cost knob.  In scrypt it is
+// not: the cost is the mixing, and stretching PBKDF2 would buy time
+// without buying memory — which is exactly the property scrypt exists
+// to have that PBKDF2 does not.  `scrparams.SCR_PBKDF2_ITERATIONS` is
+// that 1, written down.
+//
+// THE DERIVED KEY IS THE CALLER'S BUFFER, like everything else here.
+
+use std.bytes
+
+// ── Sizes ────────────────────────────────────────────────────────────
+
+// SHA-256's digest, in bytes: thirty-two.  PBKDF2's block size, and
+// the unit `blocks_for` counts in.
+pub const SCR_PBKDF2_HASH_BYTES = 32
+
+// The most PBKDF2-HMAC-SHA256 can produce: (2^32 - 1) * 32 bytes.
+//
+// RFC 8018's ceiling, not scrypt's, and unreachable in practice — it
+// is here because the refusal should name the real limit rather than
+// an invented one.
+pub const SCR_PBKDF2_OUT_BYTES_MOST = 137438953440
+
+// ── The pieces ───────────────────────────────────────────────────────
+
+// How many 32-byte blocks a derived key of `dk_len` bytes needs.
+//
+// `ceil(dk_len / 32)`.  Published because scrypt's first PBKDF2 call
+// asks for `128 * r * p` bytes, which is a number a caller can compute
+// and a number that decides how many HMAC chains run.
+//
+// ```novo
+// use scrpbkdf2
+//
+// fn main() [io]
+//     println("${scrpbkdf2.blocks_for(33)}")                   // 2
+// ```
+pub fn blocks_for(dk_len: Int) -> Int []
+    todo("scrypt-nv.scrpbkdf2.blocks_for")
+
+// Whether a derived key length is legal: 1 ..= (2^32 - 1) * 32.
+//
+// ```novo
+// use scrpbkdf2
+//
+// fn main() [io]
+//     match scrpbkdf2.check_dk_len(0)
+//         Some(_) => println("refused")
+//         None => println("ok")
+// ```
+pub fn check_dk_len(dk_len: Int) -> ?ScrError []
+    todo("scrypt-nv.scrpbkdf2.check_dk_len")
+
+// Whether an iteration count is legal: at least 1.
+//
+// ```novo
+// use scrpbkdf2
+//
+// fn main() [io]
+//     match scrpbkdf2.check_iterations(0)
+//         Some(_) => println("refused")
+//         None => println("ok")
+// ```
+pub fn check_iterations(iterations: Int) -> ?ScrError []
+    todo("scrypt-nv.scrpbkdf2.check_iterations")
+
+// RFC 8018 § 5.2's F: block `index` of the derived key, into `out`.
+//
+// `index` is ONE-BASED, which is the off-by-one a port makes and the
+// reason this is public: F(P, S, c, 1) is the first block, and a
+// zero-based loop produces a key that is right for nobody.  The block
+// counter is appended to the salt as four BIG-endian bytes, which is
+// the other one.
+//
+// `out` must have room for 32 bytes; the answer is the written prefix.
+//
+// ```novo
+// use std.bytes
+// use scrpbkdf2
+//
+// fn main() [io]
+//     match scrpbkdf2.block_into(bytes.from_str("pw"), bytes.from_str("salt"), 1, 1, bytes.zeros(32))
+//         Ok(b) => println("${bytes.len(b)}")                  // 32
+//         Err(_) => println("refused")
+// ```
+pub fn block_into(password: Bytes, salt: Bytes, iterations: Int, index: Int,
+                  out: Bytes) -> Result<Bytes, ScrError> []
+    todo("scrypt-nv.scrpbkdf2.block_into")
+
+// PBKDF2-HMAC-SHA256 of `password` under `salt`, into `out`.
+//
+// The derived key's length is `out`'s length — one number, so there is
+// nothing to disagree with — and the answer is the written prefix.
+// The last block is truncated rather than padded, which is RFC 8018's
+// rule and the reason a 33-byte key is not a 32-byte key plus a
+// separate byte.
+//
+// ```novo
+// use std.bytes
+// use scrpbkdf2
+//
+// fn main() [io]
+//     match scrpbkdf2.derive_into(bytes.from_str("password"), bytes.from_str("NaCl"), 1, bytes.zeros(64))
+//         Ok(k) => println("${bytes.len(k)}")                  // 64
+//         Err(_) => println("refused")
+// ```
+pub fn derive_into(password: Bytes, salt: Bytes, iterations: Int,
+                   out: Bytes) -> Result<Bytes, ScrError> []
+    todo("scrypt-nv.scrpbkdf2.derive_into")

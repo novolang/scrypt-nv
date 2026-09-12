@@ -1,0 +1,112 @@
+// screrr.nv — one error type, and the shape of it is the package's
+// argument: almost every arm is about MEMORY.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// scrypt's whole point is that it costs memory, and a caller that
+// reads a work factor out of somebody else's file is being TOLD how
+// much memory to spend.  RFC 7914 puts no ceiling on N, so a header
+// saying `work factor 40` is a request for a terabyte, and a library
+// that answered it by allocating would be a denial of service with a
+// specification behind it.  This package never allocates, which turns
+// that attack into a number a caller compares — and the comparison
+// answers `ScrMemoryTooLarge` with both numbers in it.
+//
+// The other arms are the parameter constraints § 6 states and the
+// buffer widths a caller who supplies the memory can get wrong.  There
+// is no arm for "the derivation failed": scrypt is a function and it
+// has no failure mode.
+
+// What a caller can get wrong, or be told to do and refuse.
+//
+// The variants are prefixed because a variant is constructed by NAME
+// across the whole assembly.
+pub enum ScrError
+    // The work factor is outside 1 ..= `scrparams.log_n_most(r)`.
+    //
+    // N IS A POWER OF TWO AND THE PARAMETER IS THE EXPONENT, which is
+    // why this arm carries a log and not an N.  RFC 7914 § 6 requires
+    // N to be a power of 2 greater than 1, and every format that
+    // stores scrypt parameters — age's stanza, the scrypt file header,
+    // the PHC string's `ln` — stores the exponent for that reason.
+    ScrWorkFactorOutOfRange(got: Int, most: Int)
+
+    // The block-size factor `r` is below 1.
+    ScrBlockFactorOutOfRange(got: Int)
+
+    // The parallelism `p` is below 1, or above § 6's ceiling of
+    // ((2^32 - 1) * 32) / (128 * r).
+    ScrParallelismOutOfRange(got: Int, most: Int)
+
+    // The parameters are legal and ask for more memory than the caller
+    // allowed.  Carries the bytes wanted and the ceiling.
+    //
+    // NOT a corrupt file and not a bug: the file is well formed and the
+    // answer is "no".  A caller that catches this one reports its own
+    // limit, not somebody else's data.
+    ScrMemoryTooLarge(want: Int, most: Int)
+
+    // A buffer the caller supplied is smaller than the parameters need.
+    // Carries which buffer, by the name the RFC gives it, and both
+    // sizes.
+    ScrBufferTooSmall(which: Str, want: Int, have: Int)
+
+    // The derived key length is outside 1 ..= (2^32 - 1) * 32, which is
+    // PBKDF2's own ceiling rather than scrypt's.
+    ScrDerivedKeyLengthOutOfRange(got: Int, most: Int)
+
+    // The PBKDF2 iteration count is below 1.
+    //
+    // scrypt's two PBKDF2 calls both use ONE iteration — the cost is
+    // in the mixing, not in the stretching — so a caller who reaches
+    // `scrpbkdf2` directly is the only one who can trip this.
+    ScrIterationsOutOfRange(got: Int)
+
+// What went wrong, in words, for a caller that logs rather than
+// branches.
+//
+// `Result<_, ScrError>` requires it: SPEC § 3.4 admits a `Result`
+// error type only if it implements `Error`, so this impl is what lets
+// every function in the package name its own refusal instead of
+// returning `Result<_, Str>`.
+//
+// ```novo
+// use screrr
+//
+// fn main() [io]
+//     println(screrr.describe(ScrWorkFactorOutOfRange(40, 20)))
+// ```
+impl Error for ScrError
+    fn message(self) -> Str
+        todo("scrypt-nv.screrr.ScrError.message")
+
+// The same sentence as `message`, as a free function, for a caller
+// that has an error value rather than a `Result` to call `.message()`
+// on.
+//
+// ```novo
+// use screrr
+//
+// fn main() [io]
+//     println(screrr.describe(ScrMemoryTooLarge(1073741824, 67108864)))
+// ```
+pub fn describe(e: ScrError) -> Str []
+    todo("scrypt-nv.screrr.describe")
+
+// Whether the refusal is about a cost rather than about a mistake.
+//
+// True for `ScrMemoryTooLarge` alone.  The distinction is the one a
+// caller reports differently: every other arm means the call was built
+// wrong, and this one means the call was built right and the answer is
+// still no — which is a sentence about THIS machine's limit and not
+// about the file.
+//
+// ```novo
+// use screrr
+//
+// fn main() [io]
+//     println("${screrr.is_cost_refusal(ScrMemoryTooLarge(1073741824, 67108864))}")   // true
+// ```
+pub fn is_cost_refusal(e: ScrError) -> Bool []
+    todo("scrypt-nv.screrr.is_cost_refusal")

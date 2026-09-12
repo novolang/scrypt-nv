@@ -1,0 +1,154 @@
+// embedded_probe.nv — this package's device claim, as a program that
+// either builds for a Cortex-M or does not.
+//
+// It is not a test.  `scripts/shard_audit.sh`'s `core-embedded` row
+// copies it and the modules it names into a package of its own and
+// runs
+//
+//   novo build --target=nrf52-qemu src/probe.nv
+//
+// which produces a real Cortex-M4 ELF or fails.
+//
+// WHAT THE CLAIM COVERS: `scrsalsa` and `scrparams` — the Salsa20/8
+// core in word algebra, and the sizing arithmetic.
+//
+// THE DEVICE THIS IS FOR, and the claim is narrower than "scrypt on a
+// microcontroller" because that claim would not be true.  A hardware
+// wallet unlocking a passphrase-wrapped seed runs scrypt at a work
+// factor its own RAM can hold — an nRF52840 has 256 KiB, so
+// N = 2^10 at r = 1 is 128 KiB of `V` and fits, and the 16 MiB every
+// desktop uses does not.  Which means the FIRST thing such a device
+// does is the arithmetic below: price the parameters, compare against
+// the buffer it has, and refuse before it tries.  That is `scrparams`,
+// and it is why the sizing is a total function separate from the
+// derivation.
+//
+// The mixing itself is `scrsalsa` — sixteen 32-bit words in a
+// `@value`, four double rounds and a feed-forward add, no `Bytes`
+// anywhere — so the core a device runs in its inner loop is in its own
+// stack frame.
+//
+// WHAT IS NOT CLAIMED, and saying so is the honest form of the claim.
+// `scrmix`, `scrpbkdf2` and `scrkdf` all speak `Bytes`, which is a
+// heap object, and `scrpbkdf2` reaches crypto-nv besides.  They are
+// the host's half.  A device that wants the whole derivation drives
+// the block moves itself out of `scrsalsa` against a buffer it already
+// owns, which is what `word`, `byte`, `with_byte`, `xor` and `add`
+// are there for.
+//
+// WHAT THE TIER ACTUALLY CHECKS AT 0.0.1 is narrower than it will be.
+// Every body under `src/` is a `todo()`, so what links today is the
+// SIGNATURES and the types — `Int` in and out, one `@value` with an
+// inline array, and no allocator anywhere in the shape.  There is no
+// arithmetic in the binary yet, so this probe does not prove the core
+// is allocation-free; it proves that nothing in the shape of the
+// surface needs an allocator or a host.  Keeping it green once the
+// bodies land is a named cost of the implementation step.
+
+use scrparams
+use scrsalsa
+
+// A word as a device holds it: written into flash by a provisioning
+// step, never read out of a `Bytes`.
+const SEED_WORD: Int = 0x03020100
+
+// Every answer this probe checks, folded into one number so a single
+// comparison decides the run.  A firmware image has one line of
+// output; making it depend on all of them is what stops a passing run
+// from meaning "the first call linked".
+@tier(embedded)
+fn score() -> Int
+    var n = 0
+
+    // ── The sizing, which is what a device does FIRST ────────────
+    let p = scrparams.params(10, 1, 1)
+    if scrparams.log_n(p) == 10
+        n = n + 1
+    if scrparams.n(p) == 1024
+        n = n + 1
+    if scrparams.r(p) == 1
+        n = n + 1
+    if scrparams.parallelism(p) == 1
+        n = n + 1
+    // 128 * r, 128 * r * p, 128 * r * N, 256 * r — the four numbers a
+    // device compares against the RAM it has.
+    if scrparams.block_bytes(p) == 128
+        n = n + 1
+    if scrparams.b_bytes(p) == 128
+        n = n + 1
+    if scrparams.v_bytes(p) == 131072
+        n = n + 1
+    if scrparams.xy_bytes(p) == 256
+        n = n + 1
+    if scrparams.total_bytes(p) == 131456
+        n = n + 1
+    if scrparams.memory_bytes(p) == scrparams.v_bytes(p)
+        n = n + 1
+    // The legality limits, which depend on r and which a device reading
+    // a header has to apply before it trusts the number.
+    if scrparams.log_n_most(1) == 15
+        n = n + 1
+    if scrparams.parallelism_most(1) > 0
+        n = n + 1
+    if scrparams.log_n(scrparams.with_log_n(p, 12)) == 12
+        n = n + 1
+    if scrparams.log_n(scrparams.interactive()) == 14
+        n = n + 1
+    if scrparams.log_n(scrparams.sensitive()) == 20
+        n = n + 1
+    if scrparams.SCR_PBKDF2_ITERATIONS == 1
+        n = n + 1
+    if scrparams.SCR_SALSA_BLOCK_BYTES == 64
+        n = n + 1
+    if scrparams.SCR_BLOCKS_PER_R == 2
+        n = n + 1
+
+    // ── The mixing core, in registers ────────────────────────────
+    var s = scrsalsa.zero()
+    s = scrsalsa.with_word(s, 0, SEED_WORD)
+    if scrsalsa.word(s, 0) == SEED_WORD
+        n = n + 1
+    s = scrsalsa.with_byte(s, 4, 0x41)
+    if scrsalsa.byte(s, 4) == 0x41
+        n = n + 1
+    if scrsalsa.byte(s, 0) == 0x00
+        n = n + 1
+    if scrsalsa.mask(SEED_WORD) == SEED_WORD
+        n = n + 1
+    if scrsalsa.rotl(1, 31) != 0
+        n = n + 1
+    if scrsalsa.word(scrsalsa.quarter_round(s, 0, 4, 8, 12), 4) != 0
+        n = n + 1
+    if scrsalsa.word(scrsalsa.double_round(s), 0) != 0
+        n = n + 1
+    if scrsalsa.word(scrsalsa.core8(s), 0) != 0
+        n = n + 1
+    if scrsalsa.word(scrsalsa.xor(s, s), 0) == 0
+        n = n + 1
+    if scrsalsa.word(scrsalsa.add(s, scrsalsa.zero()), 0) == SEED_WORD
+        n = n + 1
+    if scrsalsa.SCR_SALSA_WORDS == 16
+        n = n + 1
+    if scrsalsa.SCR_SALSA_BYTES == 64
+        n = n + 1
+    if scrsalsa.SCR_SALSA_ROUNDS == 8
+        n = n + 1
+    if scrsalsa.SCR_WORD_MASK == 0xffffffff
+        n = n + 1
+
+    n
+
+@tier(rt)
+fn main() [hw, time]
+    bsp.board.init()
+    // 32 is the number of checks in `score` on the path a linked build
+    // takes.  The count is printed on a failure rather than only
+    // compared, so a device that disagrees with the host says HOW MANY
+    // it lost and a bisect has somewhere to start.
+    let n = score()
+    if n == 32
+        hal.uart.write("PASS: scrypt-embedded\n")
+    else
+        hal.uart.write("FAIL: scrypt-embedded\n")
+    loop
+        core.rt.sleep_ms(1000)

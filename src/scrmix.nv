@@ -1,0 +1,187 @@
+// scrmix.nv — BlockMix and ROMix, over memory the caller supplies.
+//
+// Every body is a `todo()`.  The signatures are the design, and the
+// compiler checks them as claims; see the README for the stamp.
+//
+// WHERE THE MEMORY-HARDNESS IS.  `romix_into` fills the caller's `V`
+// with N mixing blocks and then reads N of them back at indices the
+// data itself chooses.  An attacker who wants to skip the memory has
+// to recompute a chain of mixes per lookup, which is the trade scrypt
+// is named for.  Every other function in this package is arithmetic
+// around that loop.
+//
+// THE `V` LOOKUP IS DATA-DEPENDENT AND THAT IS ON PURPOSE, which a
+// reviewer has to be told rather than discover.  It means scrypt is
+// NOT constant time and NOT resistant to a cache-timing side channel
+// on a machine an attacker shares — the same property Argon2d has and
+// Argon2i was defined to avoid.  It is the price of the memory
+// hardness, it is in the specification, and a caller whose threat
+// model includes a co-resident attacker wants argon2-nv's `Argon2i` or
+// `Argon2id` instead.  The README says so where somebody choosing
+// between the two will read it.
+//
+// EVERY FUNCTION TAKES AN OFFSET.  ROMix runs `p` times over the
+// SAME `B` buffer, once per mixing block, so the caller passes one
+// buffer and an offset rather than `p` slices — one allocation for the
+// whole derivation, and no copy between the passes.
+//
+// WHY BLOCKMIX CANNOT WORK IN PLACE.  It reads `2r` blocks in order
+// and writes them out INTERLEAVED — the even-indexed results first,
+// then the odd — so an output block can land on an input block that
+// has not been read yet.  That is what `XY` is for, and it is why
+// `block_mix_into` takes a separate destination rather than one
+// buffer.
+
+use scrparams
+use scrsalsa
+
+// ── Moving blocks between `Bytes` and words ──────────────────────────
+
+// The 64-byte Salsa block at `off`, read little-endian.
+//
+// ```novo
+// use std.bytes
+// use scrmix
+// use scrsalsa
+//
+// fn main() [io]
+//     println("${scrsalsa.word(scrmix.salsa_at(bytes.zeros(64), 0), 0)}")   // 0
+// ```
+pub fn salsa_at(src: Bytes, off: Int) -> ScrSalsa []
+    todo("scrypt-nv.scrmix.salsa_at")
+
+// `s` written little-endian into the 64 bytes at `off`.
+//
+// Answers the buffer, the way the standard library's writers do, so a
+// caller can chain.
+//
+// ```novo
+// use std.bytes
+// use scrmix
+// use scrsalsa
+//
+// fn main() [io]
+//     println("${bytes.len(scrmix.put_salsa(bytes.zeros(64), 0, scrsalsa.zero()))}")
+// ```
+pub fn put_salsa(dst: Bytes, off: Int, s: ScrSalsa) -> Bytes []
+    todo("scrypt-nv.scrmix.put_salsa")
+
+// `n` bytes at `src_off` XORed into `n` bytes at `dst_off`.
+//
+// ROMix's `T = X xor V[j]` step, published because it is the one place
+// the package touches two buffers at once and a caller driving the
+// loop themselves needs it.
+pub fn xor_into(dst: Bytes, dst_off: Int, src: Bytes, src_off: Int,
+                n: Int) -> Result<Int, ScrError> []
+    todo("scrypt-nv.scrmix.xor_into")
+
+// ── BlockMix ─────────────────────────────────────────────────────────
+
+// RFC 7914 § 4's scryptBlockMix over the `2r` blocks at `src_off`,
+// written to `dst_off`.
+//
+// `src` and `dst` may be the same buffer only if the ranges do not
+// overlap: the output is INTERLEAVED — result blocks 0, 2, 4 … are the
+// even-indexed mixes and 1, 3, 5 … the odd ones — so writing over the
+// input loses blocks that have not been read.  Answers the bytes
+// written, which is `128 * r`.
+//
+// ```novo
+// use std.bytes
+// use scrmix
+//
+// fn main() [io]
+//     match scrmix.block_mix_into(1, bytes.zeros(128), 0, bytes.zeros(128), 0)
+//         Ok(n) => println("${n}")                             // 128
+//         Err(_) => println("refused")
+// ```
+pub fn block_mix_into(r: Int, src: Bytes, src_off: Int, dst: Bytes,
+                      dst_off: Int) -> Result<Int, ScrError> []
+    todo("scrypt-nv.scrmix.block_mix_into")
+
+// ── ROMix ────────────────────────────────────────────────────────────
+
+// RFC 7914 § 5's Integerify: the last 64-byte block of a mixing block,
+// read as a little-endian integer.
+//
+// Answers the low 64 bits, which is all any caller can use: `j` is
+// this value modulo N, N is a power of two no larger than 2^63, and so
+// the bits above the low 64 cannot change the answer.  `index_of` is
+// the function to call; this one is here because it is the value the
+// specification names and a reader comparing implementations wants it.
+//
+// ```novo
+// use std.bytes
+// use scrmix
+//
+// fn main() [io]
+//     println("${scrmix.integerify(1, bytes.zeros(128), 0)}")  // 0
+// ```
+pub fn integerify(r: Int, b: Bytes, off: Int) -> Int []
+    todo("scrypt-nv.scrmix.integerify")
+
+// The `V` index ROMix's second loop reads: `integerify` masked to
+// `log_n` bits.
+//
+// A MASK AND NOT A REMAINDER, which is the same answer because N is a
+// power of two and is the reason `ScrParams` stores the exponent: a
+// modulo by a value read from a file would be a division by something
+// that could be zero, and a mask cannot be.
+//
+// ```novo
+// use std.bytes
+// use scrmix
+// use scrparams
+//
+// fn main() [io]
+//     println("${scrmix.index_of(scrparams.params(10, 1, 1), bytes.zeros(128), 0)}")
+// ```
+pub fn index_of(p: ScrParams, b: Bytes, off: Int) -> Int []
+    todo("scrypt-nv.scrmix.index_of")
+
+// RFC 7914 § 5's scryptROMix over the mixing block at `b_off`, using
+// the caller's `v` and `xy`.
+//
+// Rewrites the block in place and answers the bytes touched, which is
+// `128 * r`.  `v` must be `scrparams.v_bytes(p)` long and `xy`
+// `scrparams.xy_bytes(p)`; a short buffer is `ScrBufferTooSmall` with
+// the RFC's own name for it, and nothing is written.
+//
+// THE CALLER'S `V` IS THE COST.  This function does not allocate it,
+// does not check whether the machine can afford it, and does not
+// choose it — `scrparams.check_memory` is where that decision belongs
+// and it happens before this is ever called.
+//
+// ```novo
+// use std.bytes
+// use scrmix
+// use scrparams
+//
+// fn main() [io]
+//     let p = scrparams.params(4, 1, 1)
+//     match scrmix.romix_into(p, bytes.zeros(128), 0, bytes.zeros(scrparams.v_bytes(p)), bytes.zeros(256))
+//         Ok(n) => println("${n}")                             // 128
+//         Err(_) => println("refused")
+// ```
+pub fn romix_into(p: ScrParams, b: Bytes, b_off: Int, v: Bytes,
+                  xy: Bytes) -> Result<Int, ScrError> []
+    todo("scrypt-nv.scrmix.romix_into")
+
+// Whether `v` and `xy` are big enough for these parameters.
+//
+// The check `romix_into` makes, published so a caller can make it once
+// over a whole derivation rather than `p` times inside a loop.
+//
+// ```novo
+// use std.bytes
+// use scrmix
+// use scrparams
+//
+// fn main() [io]
+//     let p = scrparams.params(4, 1, 1)
+//     match scrmix.check_buffers(p, bytes.zeros(scrparams.v_bytes(p)), bytes.zeros(256))
+//         Some(_) => println("too small")
+//         None => println("ok")
+// ```
+pub fn check_buffers(p: ScrParams, v: Bytes, xy: Bytes) -> ?ScrError []
+    todo("scrypt-nv.scrmix.check_buffers")

@@ -1,0 +1,163 @@
+// scrparams_tests.nv — the arithmetic a caller runs BEFORE it
+// allocates anything, which is the package's load-bearing interface.
+//
+// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
+// assertion here reaches `not implemented: scrypt-nv.scrparams.<fn>`.
+// That is the expected result until the bodies land.
+//
+// WHY THIS FILE IS FIRST.  The sizing functions are total, cheap and
+// separate from the derivation, and that separation is what turns a
+// hostile work factor from a denial of service into a number a caller
+// compares.  Every assertion below is that comparison at a parameter
+// set somebody could really be handed.
+
+use std.test
+use scrparams
+
+@test
+fn test_the_fixed_sizes_are_the_rfcs() [io]
+    test.case("a Salsa block is 64 bytes and a mixing block is two of them per r")
+    test.assert_eq(scrparams.SCR_SALSA_BLOCK_BYTES, 64)
+    test.assert_eq(scrparams.SCR_BLOCKS_PER_R, 2)
+
+    test.case("scrypt's PBKDF2 iteration count is ONE, both times")
+    // The number that surprises people who expect a KDF's iteration
+    // count to be its cost knob.  In scrypt the cost is the memory.
+    test.assert_eq(scrparams.SCR_PBKDF2_ITERATIONS, 1)
+
+@test
+fn test_n_is_two_to_the_work_factor() [io]
+    test.case("the parameter that travels is the exponent")
+    let p = scrparams.params(14, 8, 1)
+    test.assert_eq(scrparams.log_n(p), 14)
+    test.assert_eq(scrparams.n(p), 16384)
+    test.assert_eq(scrparams.r(p), 8)
+    test.assert_eq(scrparams.parallelism(p), 1)
+
+    test.case("at the smallest legal work factor")
+    test.assert_eq(scrparams.n(scrparams.params(1, 1, 1)), 2)
+
+    test.case("re-costing keeps r and p")
+    let q = scrparams.with_log_n(p, 20)
+    test.assert_eq(scrparams.log_n(q), 20)
+    test.assert_eq(scrparams.r(q), 8)
+    test.assert_eq(scrparams.parallelism(q), 1)
+
+@test
+fn test_the_two_published_sets_are_the_papers() [io]
+    test.case("interactive is N = 2^14, r = 8, p = 1 — 16 MiB")
+    let i = scrparams.interactive()
+    test.assert_eq(scrparams.log_n(i), 14)
+    test.assert_eq(scrparams.r(i), 8)
+    test.assert_eq(scrparams.parallelism(i), 1)
+    test.assert_eq(scrparams.memory_bytes(i), 16777216)
+
+    test.case("sensitive is N = 2^20, r = 8, p = 1 — one gibibyte, and not a typo")
+    let s = scrparams.sensitive()
+    test.assert_eq(scrparams.log_n(s), 20)
+    test.assert_eq(scrparams.memory_bytes(s), 1073741824)
+
+@test
+fn test_the_four_buffer_sizes_are_the_rfcs_arithmetic() [io]
+    test.case("128 * r, 128 * r * p, 128 * r * N, 256 * r")
+    // RFC 7914 section 6's own expressions, at the parameter set its
+    // second test vector uses.
+    let p = scrparams.params(10, 8, 16)
+    test.assert_eq(scrparams.block_bytes(p), 1024)
+    test.assert_eq(scrparams.b_bytes(p), 16384)
+    test.assert_eq(scrparams.v_bytes(p), 1048576)
+    test.assert_eq(scrparams.xy_bytes(p), 2048)
+
+    test.case("total is the three of them")
+    test.assert_eq(scrparams.total_bytes(p),
+        scrparams.b_bytes(p) + scrparams.v_bytes(p) + scrparams.xy_bytes(p))
+
+    test.case("and the price a caller quotes is V, because everything else rounds away")
+    test.assert_eq(scrparams.memory_bytes(p), scrparams.v_bytes(p))
+
+    test.case("at r = 1, p = 1, N = 16 — the RFC's first vector")
+    let q = scrparams.params(4, 1, 1)
+    test.assert_eq(scrparams.block_bytes(q), 128)
+    test.assert_eq(scrparams.b_bytes(q), 128)
+    test.assert_eq(scrparams.v_bytes(q), 2048)
+    test.assert_eq(scrparams.xy_bytes(q), 256)
+    test.assert_eq(scrparams.total_bytes(q), 2432)
+
+@test
+fn test_the_legal_range_of_the_work_factor_depends_on_r() [io]
+    test.case("section 6 requires N < 2^(16 * r), so the exponent stops at 16r - 1")
+    // The limit a program that hard-coded "log N up to 20" gets wrong:
+    // at r = 1 the largest legal N is 2^15.
+    test.assert_eq(scrparams.log_n_most(1), 15)
+    test.assert_eq(scrparams.log_n_most(2), 31)
+    test.assert(scrparams.log_n_most(8) >= 20)
+
+    test.case("and the parallelism ceiling falls as r rises")
+    test.assert(scrparams.parallelism_most(1) > scrparams.parallelism_most(8))
+    test.assert(scrparams.parallelism_most(8) > 0)
+
+@test
+fn test_check_refuses_an_illegal_set_and_admits_a_legal_one() [io]
+    test.case("the RFC's four vectors are all legal")
+    match scrparams.check(scrparams.params(4, 1, 1))
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+    match scrparams.check(scrparams.params(10, 8, 16))
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+    match scrparams.check(scrparams.params(14, 8, 1))
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+    match scrparams.check(scrparams.params(20, 8, 1))
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+
+    test.case("a work factor of 0 is refused: N must be greater than 1")
+    match scrparams.check(scrparams.params(0, 1, 1))
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+    test.case("log N = 20 at r = 1 is refused, and the same set at r = 8 is not")
+    // The constraint that is a function of r, asserted at the pair
+    // that shows it.
+    match scrparams.check(scrparams.params(20, 1, 1))
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+    match scrparams.check(scrparams.params(20, 8, 1))
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+
+    test.case("r below 1 and p below 1 are refused")
+    match scrparams.check(scrparams.params(10, 0, 1))
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+    match scrparams.check(scrparams.params(10, 1, 0))
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+@test
+fn test_check_memory_is_the_refusal_a_reader_of_an_untrusted_file_makes() [io]
+    test.case("a 16 MiB derivation fits in a 64 MiB budget")
+    match scrparams.check_memory(scrparams.interactive(), 67108864)
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+
+    test.case("a 1 GiB derivation does not, and nothing was allocated to find out")
+    // The whole point: this is arithmetic, not an attempt.
+    match scrparams.check_memory(scrparams.sensitive(), 67108864)
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+    test.case("a legal-but-enormous work factor is a refusal and not a hang")
+    // A header saying `work factor 30` at r = 8 asks for 128 GiB.  It
+    // is a legal parameter set, `check` admits it, and `check_memory`
+    // is what stops a reader from trying.
+    match scrparams.check(scrparams.params(30, 8, 1))
+        Some(_) => test.assert(false)
+        None    => test.assert(true)
+    match scrparams.check_memory(scrparams.params(30, 8, 1), 67108864)
+        Some(_) => test.assert(true)
+        None    => test.assert(false)
+
+    test.case("the two checks are separate questions and a reader asks both")
+    test.assert_eq(scrparams.memory_bytes(scrparams.params(30, 8, 1)), 137438953472)

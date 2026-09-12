@@ -1,6 +1,6 @@
 [package]
 name        = "scrypt-nv"
-version     = "0.0.1"
+version     = "0.0.2"
 description = "RFC 7914's scrypt: PBKDF2-HMAC-SHA256 over crypto-nv, the Salsa20/8 core as a @value, BlockMix and ROMix over memory the CALLER supplies, and the arithmetic that prices a work factor before a byte of it is spent — because the first thing a passphrase reader does with an untrusted file is read a number that says how much memory to allocate.  Interface only — every body is a todo()."
 license     = "Apache-2.0"
 

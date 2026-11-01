@@ -1,9 +1,5 @@
 // scrmix_tests.nv — BlockMix and ROMix over a caller's buffers.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: scrypt-nv.scrmix.<fn>`.
-// That is the expected result until the bodies land.
-//
 // WHERE THE RFC'S OWN VECTORS GO.  RFC 7914 § 7, § 9 and § 10 print a
 // 64-byte Salsa20/8 input and output, a 256-byte BlockMix pair, and a
 // 256-byte ROMix pair, as tables of hexadecimal words.  Transcribing

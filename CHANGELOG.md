@@ -5,6 +5,58 @@ All notable changes to scrypt-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.0 — 2026-11-01
+
+The first implementation: every body is real, `stability = "experimental"`.
+
+### Added
+
+- Every function of the 0.0.x interface, checked against RFC 7914 section 11
+  vectors 1 to 3, section 8's two PBKDF2 vectors, section 7's Salsa20/8 vector
+  and four OpenSSL vectors at parameter sets the RFC does not print.
+- `scrmix.romix_in_scratch_into`: ROMix over one scratch buffer laid out as
+  `B`, `V`, `XY`. The interface had no way to split one buffer without copying
+  `V` (`bytes.slice` copies, and the language refuses one variable given to two
+  `var` parameters), so `derive_with_scratch_into` needs it.
+- `tests/scrypt_edge_tests.nv` and `tests/coverage.sh`: the refusals, the
+  limits and the second oracle; the measured line coverage of `src/` is 100%
+  apart from three regions excused by `cov: skip`.
+- `host_modules = ["scrmix", "scrpbkdf2", "scrkdf"]`, so the embedded probe is
+  built without the three modules that speak `Bytes`.
+
+### Changed
+
+- **Breaking, signatures.** The parameters a function writes into are now
+  `var`: `scrmix.put_salsa` (`dst`), `scrmix.xor_into` (`dst`),
+  `scrmix.block_mix_into` (`dst`), `scrmix.romix_into` (`b`, `v`, `xy`),
+  `scrpbkdf2.block_into` and `scrpbkdf2.derive_into` (`out`),
+  `scrkdf.derive_into` (`b`, `v`, `xy`, `out`) and
+  `scrkdf.derive_with_scratch_into` (`scratch`, `out`). The compiler refuses a
+  write through a parameter that is not `var` (E2036). A caller passing a fresh
+  value (`bytes.zeros(n)`) is unaffected; a caller passing its own variable
+  writes `var name` at the call.
+- `scrparams.check`, `scrparams.check_memory`, `screrr.describe`,
+  `screrr.is_cost_refusal` and `ScrError.message` are `@tier(app)`: they build
+  or match payload-carrying values, which are heap cells at the embedded tier.
+  Every other function of `scrsalsa` and `scrparams` is `@tier(embedded)`.
+- `scrparams.log_n_most` answers at most 62, and the size functions saturate at
+  the largest `Int` (see the README, "Limits this package adds").
+- `tests/scrparams_tests.nv`: one assertion corrected. It expected
+  `memory_bytes(params(30, 8, 1))` to be 137438953472 (2^37) under a comment
+  saying 128 GiB. 128 * r * N at r = 8 and N = 2^30 is 2^40 = 1099511627776
+  (1 TiB), which is what `v_bytes` is everywhere else in the suite (16 MiB at
+  N = 2^14, 1 GiB at N = 2^20).
+- The "RED ON PURPOSE" stamps are removed from the suites.
+
+### Known
+
+- ROMix's second loop reads `V` at an index the data chooses, so scrypt is not
+  constant time against a co-resident attacker (README, "Timing behaviour").
+- Nothing zeroes `B`, `V` or the scratch on return; wiping is the caller's.
+- RFC 7914 sections 9 and 10's BlockMix and ROMix tables are not transcribed;
+  the end-to-end vectors cover both.
+- The fourth section 11 vector (a gibibyte of `V`) is priced, not run.
+
 ## 0.0.2 — 2026-09-12
 
 ### Changed — The README is rewritten in plain technical-writer prose; no signature changed.

@@ -1,10 +1,6 @@
 // scrkdf_tests.nv — scrypt end to end, against RFC 7914 § 11's own
 // vectors, and the exact call age-nv will make.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: scrypt-nv.<module>.<fn>`.
-// That is the expected result until the bodies land.
-//
 // THE VECTORS ARE THE STANDARD'S.  § 11 prints four, and three of them
 // are here.  THE FOURTH IS DELIBERATELY NOT RUN: it is
 // N = 2^20, r = 8, p = 1, which asks for a gibibyte of `V`, and a test
@@ -23,6 +19,7 @@
 
 use std.bytes
 use std.test
+use screrr
 use scrkdf
 use scrparams
 

@@ -1,10 +1,6 @@
 // scrpbkdf2_tests.nv — PBKDF2-HMAC-SHA256, against RFC 7914 § 8's own
 // vectors.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: scrypt-nv.scrpbkdf2.<fn>`.
-// That is the expected result until the bodies land.
-//
 // THE VECTORS ARE THE RFC'S.  § 8 prints two PBKDF2-HMAC-SHA256
 // answers so that an scrypt implementation can find a wrong PBKDF2
 // before it goes looking for a wrong ROMix — which is exactly what

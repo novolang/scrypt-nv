@@ -1,10 +1,6 @@
 // scrparams_tests.nv — the arithmetic a caller runs BEFORE it
 // allocates anything, which is the package's load-bearing interface.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: scrypt-nv.scrparams.<fn>`.
-// That is the expected result until the bodies land.
-//
 // WHY THIS FILE IS FIRST.  The sizing functions are total, cheap and
 // separate from the derivation, and that separation is what turns a
 // hostile work factor from a denial of service into a number a caller
@@ -149,7 +145,7 @@ fn test_check_memory_is_the_refusal_a_reader_of_an_untrusted_file_makes() [io]
         None    => test.assert(false)
 
     test.case("a legal-but-enormous work factor is a refusal and not a hang")
-    // A header saying `work factor 30` at r = 8 asks for 128 GiB.  It
+    // A header saying `work factor 30` at r = 8 asks for 1 TiB (128 * 8 * 2^30 bytes).  It
     // is a legal parameter set, `check` admits it, and `check_memory`
     // is what stops a reader from trying.
     match scrparams.check(scrparams.params(30, 8, 1))
@@ -160,4 +156,4 @@ fn test_check_memory_is_the_refusal_a_reader_of_an_untrusted_file_makes() [io]
         None    => test.assert(false)
 
     test.case("the two checks are separate questions and a reader asks both")
-    test.assert_eq(scrparams.memory_bytes(scrparams.params(30, 8, 1)), 137438953472)
+    test.assert_eq(scrparams.memory_bytes(scrparams.params(30, 8, 1)), 1099511627776)

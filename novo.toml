@@ -1,21 +1,17 @@
 [package]
 name        = "scrypt-nv"
-version     = "0.0.2"
-description = "RFC 7914's scrypt: PBKDF2-HMAC-SHA256 over crypto-nv, the Salsa20/8 core as a @value, BlockMix and ROMix over memory the CALLER supplies, and the arithmetic that prices a work factor before a byte of it is spent — because the first thing a passphrase reader does with an untrusted file is read a number that says how much memory to allocate.  Interface only — every body is a todo()."
+version     = "0.1.0"
+description = "RFC 7914's scrypt: PBKDF2-HMAC-SHA256 over crypto-nv, the Salsa20/8 core as a @value, BlockMix and ROMix over memory the CALLER supplies, and the arithmetic that prices a work factor before a byte of it is spent — because the first thing a passphrase reader does with an untrusted file is read a number that says how much memory to allocate."
 license     = "Apache-2.0"
 
-# An INTERFACE release: every `pub fn` body is a `todo()`, so the
-# signatures and the effect rows are published and nothing is
-# implemented.  `novo pkg publish` recognises the shape and requires
-# both the draft stability and the 0.0.x version; the first
-# implementation is the 0.1.0 published over it.
-stability   = "draft"
+stability   = "experimental"
 
 # `core`.  scrypt is arithmetic: a hash, a mixing function over 32-bit
 # words, and an addressing rule.  The password, the salt, the
-# parameters AND THE MEMORY all arrive as arguments — this package
-# allocates nothing, which is what a `core` package means and what
-# makes the memory-hardness a cost the caller can see and decline.
+# parameters AND THE MEMORY all arrive as arguments — the table, the
+# key block and the scratch are the caller's, which is what makes the
+# memory-hardness a cost the caller can see and decline.  The only
+# allocations here are the 32-byte working blocks of the hash.
 #
 # It carries `tests/embedded_probe.nv`, so the device claim is BUILT.
 # `scrsalsa`, `scrparams` and `screrr` are the modules the claim covers
@@ -23,12 +19,17 @@ stability   = "draft"
 # which half of the package a device gets and what it is for.
 layer       = "core"
 
+# The three modules that speak `Bytes`.  The embedded probe is built
+# without them, so the device claim covers `scrsalsa`, `scrparams` and
+# `screrr` and nothing the heap is needed for.
+host_modules = ["scrmix", "scrpbkdf2", "scrkdf"]
+
 category    = "crypto"
 
 tags        = ["scrypt", "kdf", "password-hashing", "pbkdf2", "salsa20", "rfc-7914", "crypto", "embedded"]
 repository  = "https://github.com/novolang/scrypt-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.8.9"
+novo        = ">= 0.22.0"
 
 # A library: no `main`, so `novo pkg build` type-checks and
 # effect-checks every module under `src/` and writes no binary.

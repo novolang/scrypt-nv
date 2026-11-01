@@ -5,11 +5,6 @@ scrypt is a password-based key derivation function, specified in
 key, and it is deliberately expensive in memory. This package brings it to
 novo-lang, with the memory supplied by the caller and priced before it is spent.
 
-**Status: NOT IMPLEMENTED — interface only.** Every function is declared with
-its full signature, but every body is a `todo()` that panics when called. The
-package is published so its design can be reviewed and depended on before it is
-implemented. Version 0.1.0 will be the first working release.
-
 ## What scrypt is
 
 A key derivation function that is merely slow can be outrun by a faster machine.
@@ -63,10 +58,10 @@ fn main() [io]
     match scrkdf.check_affordable(p, 67108864)
         Some(e) => println("declined")
         None =>
-            let scratch = bytes.zeros(scrparams.total_bytes(p))
+            var scratch = bytes.zeros(scrparams.total_bytes(p))
             match scrkdf.derive_with_scratch_into(p, bytes.from_str("hunter2"),
                                                   bytes.from_str("sixteen-byte-slt"),
-                                                  scratch, bytes.zeros(32))
+                                                  var scratch, bytes.zeros(32))
                 Ok(key) => println(bytes.to_hex(key))
                 Err(e)  => println("refused")
 ```
@@ -78,10 +73,6 @@ novo pkg build
 novo test
 ```
 
-Today `novo test` fails on purpose: every assertion reaches
-`not implemented: scrypt-nv.<module>.<fn>`. The tests are the specification the
-implementation will have to satisfy.
-
 ## What the package contains
 
 | Module | Contents | Builds for a microcontroller |
@@ -89,7 +80,7 @@ implementation will have to satisfy.
 | `scrparams` | The three parameters as a value, two named presets, and the arithmetic that prices them. | yes |
 | `scrsalsa` | The Salsa20/8 core: sixteen words in a plain value struct, and the arithmetic over them. | yes |
 | `screrr` | The error type `ScrError`, its message, and the two questions `describe` and `is_cost_refusal`. | yes |
-| `scrmix` | BlockMix and ROMix over buffers the caller supplies, and the `V` index computation. | no |
+| `scrmix` | BlockMix and ROMix over buffers the caller supplies, in separate `B`, `V`, `XY` buffers or in one scratch, and the `V` index computation. | no |
 | `scrpbkdf2` | PBKDF2-HMAC-SHA256, over crypto-nv's HMAC. | no |
 | `scrkdf` | scrypt itself: RFC 7914 section 6 assembled, with the buffer checks and the affordability check. | no |
 
@@ -173,7 +164,10 @@ for a Cortex-M4. Here the claim covers `scrparams`, `scrsalsa` and `screrr`.
 Those modules take no `Bytes`, no `Str` and no list at all. A Salsa block is
 `[Int; 16]` inside a plain value struct — 128 bytes of the caller's own frame
 for the two blocks BlockMix holds at once — and the sizing is integer
-arithmetic. `tests/embedded_probe.nv` builds them for the device.
+arithmetic. The two checks that return a `ScrError`, `scrparams.check` and
+`scrparams.check_memory`, build a payload-carrying value and so run on the host;
+a device compares `scrparams.total_bytes` with its own buffer instead.
+`tests/embedded_probe.nv` builds the rest for the device.
 
 The claim is narrower than "scrypt on a microcontroller", because that claim
 would not be true. An nRF52840 has 256 KiB of RAM, so N = 2¹⁰ at r = 1 costs
@@ -243,9 +237,8 @@ Nothing here zeroes a buffer after use. See rule 4.
 
 ## Test vectors
 
-RFC 7914 is the reference. Colin Percival's `scrypt`, the author's own
-implementation and the one the RFC was written from, is the second check, and
-RustCrypto's `scrypt` crate is the third.
+RFC 7914 is the reference. OpenSSL's scrypt, read through Python's
+`hashlib.scrypt`, is the second check.
 
 The suite carries:
 
@@ -260,34 +253,30 @@ The suite carries:
 - **Section 8's two PBKDF2-HMAC-SHA256 vectors**, which the RFC prints so that
   an implementation can find a wrong PBKDF2 before it goes looking for a wrong
   ROMix.
+- **Section 7's Salsa20/8 core vector**, input and output, so a wrong round
+  function is found before BlockMix is blamed.
 - **The structure of the Salsa20/8 core** — the left rotation, the column round
   before the diagonal one, and the feed-forward addition — each asserted
   separately. Those are the three things a port from ChaCha20 or BLAKE2 gets
   wrong, and section 7's table alone does not say which.
+- **Four OpenSSL vectors at parameter sets the RFC does not print**: an 80-byte
+  password, a binary salt, an `r` that is not a power of two, `p` of 2 and 3, and
+  keys of 1, 17 and 100 bytes. Each runs through the one-scratch form and the
+  three-buffer form.
 
-Sections 7, 9 and 10's intermediate tables are not transcribed here. They are
-four hundred bytes of hexadecimal, and a mistyped constant in a test file sends
-an implementer hunting for a bug in correct code. The implementation copies them
-from the RFC text as its first step.
+Sections 9 and 10's BlockMix and ROMix tables are not transcribed. The
+end-to-end vectors above cover both functions at four parameter sets.
 
-## Implementation status
+## Limits this package adds to RFC 7914
 
-| Item | Implemented |
-| --- | --- |
-| The nine `SCR_*` constants | yes (they are constants) |
-| `scrparams.ScrParams`, `scrsalsa.ScrSalsa`, `screrr.ScrError` | declared |
-| `scrparams.params`, `.with_log_n`, `.interactive`, `.sensitive` | no |
-| `scrparams.log_n`, `.n`, `.r`, `.parallelism` | no |
-| `scrparams.block_bytes`, `.b_bytes`, `.v_bytes`, `.xy_bytes`, `.total_bytes`, `.memory_bytes` | no |
-| `scrparams.log_n_most`, `.parallelism_most`, `.check`, `.check_memory` | no |
-| `scrsalsa.zero`, `.word`, `.with_word`, `.byte`, `.with_byte` | no |
-| `scrsalsa.mask`, `.rotl`, `.quarter_round`, `.double_round`, `.core8`, `.xor`, `.add` | no |
-| `scrmix.salsa_at`, `.put_salsa`, `.xor_into` | no |
-| `scrmix.block_mix_into`, `.integerify`, `.index_of`, `.romix_into`, `.check_buffers` | no |
-| `scrpbkdf2.blocks_for`, `.check_dk_len`, `.check_iterations`, `.block_into`, `.derive_into` | no |
-| `scrkdf.derive_into`, `.derive_with_scratch_into` | no |
-| `scrkdf.check_buffers`, `.check_scratch`, `.check_affordable` | no |
-| `screrr.describe`, `.is_cost_refusal`, `ScrError.message` | no |
+- **The work factor stops at 62.** Section 6 bounds it by 16 * r - 1, which is
+  63 at r = 4 and higher after that. 2^63 does not fit an `Int`, so
+  `scrparams.log_n_most` answers at most 62. No machine holds 2^62 blocks, so
+  the cap refuses nothing a derivation could be run for.
+- **Sizes saturate.** `scrparams.v_bytes` and the other size functions answer
+  the largest `Int` where the product would overflow, so a hostile parameter set
+  prices as too large and never wraps to a small number.
+- **`r` is at most 1073741823**, the largest value for which any `p` is legal.
 
 ## Licence
 

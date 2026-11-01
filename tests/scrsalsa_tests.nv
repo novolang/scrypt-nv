@@ -1,9 +1,5 @@
 // scrsalsa_tests.nv — the Salsa20/8 core, in word algebra.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: scrypt-nv.scrsalsa.<fn>`.
-// That is the expected result until the bodies land.
-//
 // WHAT IS HERE AND WHAT IS NOT.  RFC 7914 § 7 prints a 64-byte input
 // and its Salsa20/8 output, and § 9 and § 10 do the same for BlockMix
 // and ROMix.  Those are byte arrays, so they belong in

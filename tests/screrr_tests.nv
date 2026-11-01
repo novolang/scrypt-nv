@@ -1,9 +1,6 @@
 // screrr_tests.nv — the error type, whose shape is the package's
 // argument: almost every arm is about memory.
 //
-// RED ON PURPOSE: every body under `src/` is a `todo()`, so every
-// assertion here reaches `not implemented: scrypt-nv.screrr.<fn>`.
-// That is the expected result until the bodies land.
 
 use std.test
 use screrr

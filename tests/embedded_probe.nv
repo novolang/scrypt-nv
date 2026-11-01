@@ -36,14 +36,15 @@
 // owns, which is what `word`, `byte`, `with_byte`, `xor` and `add`
 // are there for.
 //
-// WHAT THE TIER ACTUALLY CHECKS AT 0.0.1 is narrower than it will be.
-// Every body under `src/` is a `todo()`, so what links today is the
-// SIGNATURES and the types — `Int` in and out, one `@value` with an
-// inline array, and no allocator anywhere in the shape.  There is no
-// arithmetic in the binary yet, so this probe does not prove the core
-// is allocation-free; it proves that nothing in the shape of the
-// surface needs an allocator or a host.  Keeping it green once the
-// bodies land is a named cost of the implementation step.
+// WHAT THE TIER CHECKS.  Every function in `scrsalsa` and in
+// `scrparams` except `check` and `check_memory` is `@tier(embedded)`, so
+// the build refuses a heap object, a string or an unbounded loop
+// anywhere in them.  `check` and `check_memory` build `ScrError` values,
+// whose arms carry payloads and so are heap cells; they are
+// `@tier(app)`, and a device compares `total_bytes` against its own
+// buffer instead.  The sizing saturates at the largest `Int` rather
+// than wrapping, so a hostile work factor prices as too large on the
+// device too.
 
 use scrparams
 use scrsalsa

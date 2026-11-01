@@ -1,0 +1,365 @@
+// scrypt_edge_tests.nv — the refusals, the limits and a second oracle.
+//
+// The RFC 7914 suites pin the answers for four parameter sets.  This
+// file adds what they leave out: the vectors Python's `hashlib.scrypt`
+// (OpenSSL's scrypt) gives for parameter sets the RFC does not print,
+// the three-buffer and one-scratch forms agreeing at p above 1, and
+// every refusal a caller can trigger, with the numbers it carries.
+
+use std.bytes
+use std.test
+use screrr
+use scrkdf
+use scrmix
+use scrparams
+use scrpbkdf2
+use scrsalsa
+
+// hashlib.scrypt(b"", b"", n=4, r=1, p=1, dklen=32)
+const OPENSSL_EMPTY_2_1_1: Str = "efad0c23314cb572bc3cfb1543da42f8a8b073004c866b64ab5055a4f09fa5f5"
+
+// hashlib.scrypt(b"pw" * 40, bytes.fromhex("0001ff") * 7, n=8, r=2, p=3, dklen=100):
+// an 80-byte password, which HMAC hashes down before use, a binary
+// salt, and a key of three and a bit PBKDF2 blocks.
+const OPENSSL_LONG_PASSWORD: Str = "fe8e01e83b521c4c8d7893420265f04ce11e73d4bd8ff878ceceaca471d53ddec367b44032794f100f017d607c8777b4770bc92a7d80103a1a3c844d3070ef7aeb9a7b0afa7c8206e941a6374e831d3625da7b376ec23cb1ea54caa9ff99b86a95c218a8"
+
+// hashlib.scrypt(b"abc", b"salt", n=32, r=3, p=2, dklen=17)
+const OPENSSL_ODD_R: Str = "b0f60a0abbaaaf5c810dbd7e7e84c8a0cf"
+
+// hashlib.scrypt(b"passphrase", b"NaCl", n=16, r=1, p=1, dklen=1)
+const OPENSSL_ONE_BYTE: Str = "3e"
+
+// hashlib.pbkdf2_hmac("sha256", b"x" * 100, b"salt", 3, 40)
+const PBKDF2_LONG_KEY: Str = "59bfa49750dd5462ce38370a1e7abe0736ff334cf1c2f0d84f23a03435d660d1537367bcfb776a10"
+
+fn str_bytes(s: Str) -> Bytes
+    bytes.from_str(s)
+
+fn scratch_key(p: ScrParams, pw: Bytes, salt: Bytes, n: Int) -> Str
+    match scrkdf.derive_with_scratch_into(p, pw, salt, bytes.zeros(scrparams.total_bytes(p)), bytes.zeros(n))
+        Ok(k)  => bytes.to_hex(k)
+        Err(_) => "refused"
+
+fn split_key(p: ScrParams, pw: Bytes, salt: Bytes, n: Int) -> Str
+    match scrkdf.derive_into(p, pw, salt, bytes.zeros(scrparams.b_bytes(p)),
+                             bytes.zeros(scrparams.v_bytes(p)), bytes.zeros(scrparams.xy_bytes(p)),
+                             bytes.zeros(n))
+        Ok(k)  => bytes.to_hex(k)
+        Err(_) => "refused"
+
+fn is_some(e: ?ScrError) -> Bool
+    match e
+        Some(_) => true
+        None    => false
+
+fn why(e: ?ScrError) -> Str
+    match e
+        Some(x) => screrr.describe(x)
+        None    => ""
+
+@test
+fn test_openssl_vectors_in_both_forms() [io]
+    test.case("an empty password and salt at the smallest work factor")
+    let p1 = scrparams.params(2, 1, 1)
+    test.assert_eq(scratch_key(p1, str_bytes(""), str_bytes(""), 32), OPENSSL_EMPTY_2_1_1)
+    test.assert_eq(split_key(p1, str_bytes(""), str_bytes(""), 32), OPENSSL_EMPTY_2_1_1)
+
+    test.case("a long password, a binary salt, r = 2, p = 3 and a 100-byte key")
+    match bytes.from_hex("0001ff0001ff0001ff0001ff0001ff0001ff0001ff")
+        Some(salt) =>
+            let pw = str_bytes("pwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpwpw")
+            let p2 = scrparams.params(3, 2, 3)
+            test.assert_eq(bytes.len(pw), 80)
+            test.assert_eq(scratch_key(p2, pw, salt, 100), OPENSSL_LONG_PASSWORD)
+            test.assert_eq(split_key(p2, pw, salt, 100), OPENSSL_LONG_PASSWORD)
+        None       => test.assert(false)
+
+    test.case("an r that is not a power of two, p = 2, and a key of 17 bytes")
+    let p3 = scrparams.params(5, 3, 2)
+    test.assert_eq(scratch_key(p3, str_bytes("abc"), str_bytes("salt"), 17), OPENSSL_ODD_R)
+    test.assert_eq(split_key(p3, str_bytes("abc"), str_bytes("salt"), 17), OPENSSL_ODD_R)
+
+    test.case("a one-byte key")
+    let p4 = scrparams.params(4, 1, 1)
+    test.assert_eq(scratch_key(p4, str_bytes("passphrase"), str_bytes("NaCl"), 1), OPENSSL_ONE_BYTE)
+
+@test
+fn test_the_three_buffer_form_agrees_at_p_above_one() [io]
+    test.case("RFC 7914 vector 2 through the named buffers")
+    let p = scrparams.params(10, 8, 16)
+    test.assert_eq(split_key(p, str_bytes("password"), str_bytes("NaCl"), 64),
+        "fdbabe1c9d3472007856e7190d01e9fe7c6ad7cbc8237830e77376634b3731622eaf30d92e22a3886ff109279d9830dac727afb94a83ee6d8360cbdfa2cc0640")
+
+    test.case("buffers larger than the minimum are accepted")
+    let q = scrparams.params(4, 1, 1)
+    match scrkdf.derive_into(q, str_bytes(""), str_bytes(""), bytes.zeros(1000), bytes.zeros(5000),
+                             bytes.zeros(999), bytes.zeros(64))
+        Ok(k)  => test.assert_eq(bytes.to_hex(k),
+            "77d6576238657b203b19ca42c18a0497f16b4844e3074ae8dfdffa3fede21442fcd0069ded0948f8326a753a0fc81f17e8d3e0fb2e0d3628cf35e20c38d18906")
+        Err(_) => test.assert(false)
+
+@test
+fn test_the_derivation_refuses_what_it_was_not_given() [io]
+    let ok = scrparams.params(4, 1, 1)
+
+    test.case("an illegal parameter set is refused by both forms")
+    let bad = scrparams.params(0, 1, 1)
+    test.assert_eq(scratch_key(bad, str_bytes(""), str_bytes(""), 32), "refused")
+    test.assert_eq(split_key(bad, str_bytes(""), str_bytes(""), 32), "refused")
+
+    test.case("a short buffer is refused by the three-buffer form")
+    match scrkdf.derive_into(ok, str_bytes(""), str_bytes(""), bytes.zeros(1), bytes.zeros(scrparams.v_bytes(ok)),
+                             bytes.zeros(scrparams.xy_bytes(ok)), bytes.zeros(32))
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: buffer B needs 128 bytes and has 1")
+    test.assert_eq(why(scrkdf.check_buffers(ok, bytes.zeros(128), bytes.zeros(100), bytes.zeros(256))),
+        "scrypt: buffer V needs 2048 bytes and has 100")
+    test.assert_eq(why(scrkdf.check_buffers(ok, bytes.zeros(128), bytes.zeros(2048), bytes.zeros(255))),
+        "scrypt: buffer XY needs 256 bytes and has 255")
+
+    test.case("an empty output is a refused key length in both forms")
+    test.assert_eq(scratch_key(ok, str_bytes(""), str_bytes(""), 0), "refused")
+    test.assert_eq(split_key(ok, str_bytes(""), str_bytes(""), 0), "refused")
+
+    test.case("a short scratch names itself and both sizes")
+    test.assert_eq(why(scrkdf.check_scratch(ok, bytes.zeros(10))),
+        "scrypt: buffer scratch needs 2432 bytes and has 10")
+
+    test.case("check_affordable answers the legality error before the cost one")
+    test.assert_eq(why(scrkdf.check_affordable(bad, 1)), "scrypt: work factor 0 is outside 1 ..= 15")
+    test.assert_eq(why(scrkdf.check_affordable(ok, 100)),
+        "scrypt: the parameters need 2432 bytes and the limit is 100")
+
+@test
+fn test_the_limits_and_the_saturating_arithmetic() [io]
+    test.case("the work factor ceiling follows r and stops at 62")
+    test.assert_eq(scrparams.log_n_most(0), 0)
+    test.assert_eq(scrparams.log_n_most(3), 47)
+    test.assert_eq(scrparams.log_n_most(4), 62)
+    test.assert_eq(scrparams.log_n_most(1000000), 62)
+
+    test.case("the parallelism ceiling is section 6's, and zero where no p fits")
+    test.assert_eq(scrparams.parallelism_most(1), 1073741823)
+    test.assert_eq(scrparams.parallelism_most(8), 134217727)
+    test.assert_eq(scrparams.parallelism_most(0), 0)
+    test.assert_eq(scrparams.parallelism_most(1073741824), 0)
+
+    test.case("N holds at 1 below a work factor of 1 and at the largest Int from 63")
+    test.assert_eq(scrparams.n(scrparams.params(0, 1, 1)), 1)
+    test.assert_eq(scrparams.n(scrparams.params(0 - 5, 1, 1)), 1)
+    test.assert_eq(scrparams.n(scrparams.params(62, 1, 1)), 4611686018427387904)
+    test.assert_eq(scrparams.n(scrparams.params(63, 1, 1)), 9223372036854775807)
+
+    test.case("a size that would overflow is held at the largest Int, so a price never wraps small")
+    let huge = scrparams.params(62, 1073741823, 1)
+    test.assert_eq(scrparams.v_bytes(huge), 9223372036854775807)
+    test.assert_eq(scrparams.total_bytes(huge), 9223372036854775807)
+    test.assert(is_some(scrparams.check_memory(huge, 9223372036854775806)))
+
+    test.case("an unchecked parameter set with r or p below 1 prices as nothing")
+    test.assert_eq(scrparams.v_bytes(scrparams.params(4, 0, 1)), 0)
+    test.assert_eq(scrparams.b_bytes(scrparams.params(4, 1, 0)), 0)
+
+    test.case("check names the first thing wrong, with the limit it broke")
+    test.assert_eq(why(scrparams.check(scrparams.params(10, 0, 1))),
+        "scrypt: block-size factor r = 0 is below 1")
+    test.assert_eq(why(scrparams.check(scrparams.params(16, 1, 1))),
+        "scrypt: work factor 16 is outside 1 ..= 15")
+    test.assert_eq(why(scrparams.check(scrparams.params(10, 8, 134217728))),
+        "scrypt: parallelism p = 134217728 is outside 1 ..= 134217727")
+    test.assert_eq(why(scrparams.check(scrparams.params(10, 8, 0))),
+        "scrypt: parallelism p = 0 is outside 1 ..= 134217727")
+    test.assert_eq(why(scrparams.check(scrparams.params(10, 1073741824, 1))),
+        "scrypt: parallelism p = 1 is outside 1 ..= 0")
+
+@test
+fn test_the_error_messages_are_each_their_own_sentence() [io]
+    test.assert_eq(screrr.describe(ScrDerivedKeyLengthOutOfRange(0, 137438953440)),
+        "scrypt: derived key length 0 is outside 1 ..= 137438953440")
+    test.assert_eq(screrr.describe(ScrIterationsOutOfRange(0)),
+        "scrypt: PBKDF2 iteration count 0 is below 1")
+
+@test
+fn test_the_salsa_block_ignores_an_index_outside_it() [io]
+    let s = scrsalsa.with_word(scrsalsa.zero(), 0, 5)
+
+    test.case("a word outside 0 ..= 15 reads 0 and writes nothing")
+    test.assert_eq(scrsalsa.word(s, 16), 0)
+    test.assert_eq(scrsalsa.word(s, 0 - 1), 0)
+    test.assert_eq(scrsalsa.word(scrsalsa.with_word(s, 16, 9), 0), 5)
+    test.assert_eq(scrsalsa.word(scrsalsa.with_word(s, 0 - 1, 9), 0), 5)
+
+    test.case("a byte outside 0 ..= 63 reads 0 and writes nothing")
+    test.assert_eq(scrsalsa.byte(s, 64), 0)
+    test.assert_eq(scrsalsa.byte(s, 0 - 1), 0)
+    test.assert_eq(scrsalsa.word(scrsalsa.with_byte(s, 64, 9), 0), 5)
+    test.assert_eq(scrsalsa.word(scrsalsa.with_byte(s, 0 - 1, 9), 0), 5)
+
+    test.case("with_byte keeps the other three bytes of its word and masks the byte")
+    let w = scrsalsa.with_word(scrsalsa.zero(), 1, 0xaabbccdd)
+    test.assert_eq(scrsalsa.word(scrsalsa.with_byte(w, 5, 0x1ff), 1), 0xaabbffdd)
+
+    test.case("a quarter round with an index outside the block changes nothing")
+    test.assert_eq(scrsalsa.word(scrsalsa.quarter_round(s, 0, 4, 8, 16), 4), 0)
+    test.assert_eq(scrsalsa.word(scrsalsa.quarter_round(s, 0 - 1, 4, 8, 12), 4), 0)
+
+    test.case("rotation masks its input and reduces the amount mod 32")
+    test.assert_eq(scrsalsa.rotl(0x1ffffffff, 4), 0xffffffff)
+    test.assert_eq(scrsalsa.rotl(1, 33), 2)
+
+@test
+fn test_salsa_quarter_round_and_core_match_the_reference() [io]
+    // The Salsa20/8 core's published example, RFC 7914 section 7.
+    match bytes.from_hex("7e879a214f3ec9867ca940e641718f26baee555b8c61c1b50df846116dcd3b1dee24f319df9b3d8514121e4b5ac5aa3276021d2909c74829edebc68db8b8c25e")
+        Some(input) =>
+            match bytes.from_hex("a41f859c6608cc993b81cacb020cef05044b2181a2fd337dfd7b1c6396682f29b4393168e3c9e6bcfe6bc5b7a06d96bae424cc102c91745c24ad673dc7618f81")
+                Some(want) =>
+                    let got = scrmix.put_salsa(bytes.zeros(64), 0, scrsalsa.core8(scrmix.salsa_at(input, 0)))
+                    test.assert_eq(bytes.to_hex(got), bytes.to_hex(want))
+                None       => test.assert(false)
+        None        => test.assert(false)
+
+@test
+fn test_xor_into_and_the_buffer_refusals_of_scrmix() [io]
+    test.case("a length that is not a multiple of four XORs the tail byte by byte")
+    match bytes.from_hex("0102030405060708090a")
+        Some(a) =>
+            match bytes.from_hex("ff00ff00ff00ff00ff00")
+                Some(b) =>
+                    var target = bytes.clone(a)
+                    match scrmix.xor_into(var target, 1, b, 2, 7)
+                        Ok(n)  =>
+                            test.assert_eq(n, 7)
+                            test.assert_eq(bytes.to_hex(target), "01fd03fb05f907f7090a")
+                        Err(_) => test.assert(false)
+                None    => test.assert(false)
+        None    => test.assert(false)
+
+    test.case("a negative length or offset is refused, as is a range past either buffer")
+    match scrmix.xor_into(bytes.zeros(8), 0, bytes.zeros(8), 0, 0 - 1)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: buffer n needs 0 bytes and has -1")
+    match scrmix.xor_into(bytes.zeros(8), 4, bytes.zeros(8), 0, 8)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: buffer dst needs 12 bytes and has 8")
+    match scrmix.xor_into(bytes.zeros(8), 0, bytes.zeros(8), 1, 8)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: buffer src needs 9 bytes and has 8")
+    match scrmix.xor_into(bytes.zeros(8), 0 - 1, bytes.zeros(8), 0, 2)
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)
+
+    test.case("BlockMix refuses an r outside 1 ..= 1073741823 and a window past either buffer")
+    match scrmix.block_mix_into(0, bytes.zeros(128), 0, bytes.zeros(128), 0)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: block-size factor r = 0 is below 1")
+    match scrmix.block_mix_into(1073741824, bytes.zeros(128), 0, bytes.zeros(128), 0)
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)
+    match scrmix.block_mix_into(1, bytes.zeros(128), 1, bytes.zeros(128), 0)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: buffer src needs 129 bytes and has 128")
+    match scrmix.block_mix_into(1, bytes.zeros(128), 0, bytes.zeros(128), 0 - 1)
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)
+
+    test.case("BlockMix at an offset writes there and only there")
+    let src = bytes.zeros(256)
+    var dst = bytes.zeros(384)
+    match scrmix.block_mix_into(1, src, 128, var dst, 128)
+        Ok(n)  => test.assert_eq(n, 128)
+        Err(_) => test.assert(false)
+    test.assert_eq(bytes.to_hex(bytes.slice(dst, 0, 128)), bytes.to_hex(bytes.zeros(128)))
+    test.assert_eq(bytes.to_hex(bytes.slice(dst, 256, 384)), bytes.to_hex(bytes.zeros(128)))
+
+@test
+fn test_romix_refusals_and_the_one_scratch_form() [io]
+    let p = scrparams.params(4, 1, 1)
+
+    test.case("a B block that does not fit is refused, and a bad parameter set before that")
+    match scrmix.romix_into(p, bytes.zeros(100), 0, bytes.zeros(scrparams.v_bytes(p)), bytes.zeros(256))
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: buffer B needs 128 bytes and has 100")
+    match scrmix.romix_into(p, bytes.zeros(128), 0 - 1, bytes.zeros(scrparams.v_bytes(p)), bytes.zeros(256))
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)
+    match scrmix.romix_into(scrparams.params(0, 1, 1), bytes.zeros(128), 0, bytes.zeros(2048), bytes.zeros(256))
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)
+
+    test.case("the one-scratch ROMix gives the same block as the three-buffer one")
+    match bytes.from_hex("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f202122232425262728292a2b2c2d2e2f303132333435363738393a3b3c3d3e3f404142434445464748494a4b4c4d4e4f505152535455565758595a5b5c5d5e5f606162636465666768696a6b6c6d6e6f707172737475767778797a7b7c7d7e7f")
+        Some(block) =>
+            var own = bytes.clone(block)
+            match scrmix.romix_into(p, var own, 0, bytes.zeros(scrparams.v_bytes(p)), bytes.zeros(256))
+                Ok(_)  => test.assert(true)
+                Err(_) => test.assert(false)
+            var scratch = bytes.zeros(scrparams.total_bytes(p))
+            bytes.copy_into(scratch, 0, block, 0, 128)
+            match scrmix.romix_in_scratch_into(p, var scratch, 0)
+                Ok(n)  => test.assert_eq(n, 128)
+                Err(_) => test.assert(false)
+            test.assert_eq(bytes.to_hex(bytes.slice(scratch, 0, 128)), bytes.to_hex(own))
+            test.assert(bytes.to_hex(own) != bytes.to_hex(block))
+        None        => test.assert(false)
+
+    test.case("the one-scratch form refuses a short scratch, a bad offset and a bad parameter set")
+    match scrmix.romix_in_scratch_into(p, bytes.zeros(100), 0)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: buffer scratch needs 2432 bytes and has 100")
+    match scrmix.romix_in_scratch_into(p, bytes.zeros(2432), 1)
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: buffer B needs 129 bytes and has 128")
+    match scrmix.romix_in_scratch_into(p, bytes.zeros(2432), 0 - 1)
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)
+    match scrmix.romix_in_scratch_into(scrparams.params(0, 1, 1), bytes.zeros(2432), 0)
+        Ok(_)  => test.assert(false)
+        Err(_) => test.assert(true)
+
+@test
+fn test_pbkdf2_refusals_and_the_limits_of_a_block_index() [io]
+    test.case("a derived key of no length has no blocks")
+    test.assert_eq(scrpbkdf2.blocks_for(0), 0)
+    test.assert_eq(scrpbkdf2.blocks_for(0 - 5), 0)
+
+    test.case("a key length past RFC 8018's ceiling is refused with the ceiling")
+    test.assert_eq(why(scrpbkdf2.check_dk_len(137438953441)),
+        "scrypt: derived key length 137438953441 is outside 1 ..= 137438953440")
+
+    test.case("a block index outside 1 ..= 2^32 - 1 is refused as the key length it implies")
+    match scrpbkdf2.block_into(str_bytes("p"), str_bytes("s"), 1, 0, bytes.zeros(32))
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: derived key length 0 is outside 1 ..= 137438953440")
+    match scrpbkdf2.block_into(str_bytes("p"), str_bytes("s"), 1, 4294967296, bytes.zeros(32))
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e),
+            "scrypt: derived key length 137438953441 is outside 1 ..= 137438953440")
+
+    test.case("an output buffer under 32 bytes, and an iteration count under 1, are refused")
+    match scrpbkdf2.block_into(str_bytes("p"), str_bytes("s"), 1, 1, bytes.zeros(31))
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: buffer out needs 32 bytes and has 31")
+    match scrpbkdf2.block_into(str_bytes("p"), str_bytes("s"), 0, 1, bytes.zeros(32))
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: PBKDF2 iteration count 0 is below 1")
+    match scrpbkdf2.derive_into(str_bytes("p"), str_bytes("s"), 0, bytes.zeros(32))
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: PBKDF2 iteration count 0 is below 1")
+    match scrpbkdf2.derive_into(str_bytes("p"), str_bytes("s"), 1, bytes.zeros(0))
+        Ok(_)  => test.assert(false)
+        Err(e) => test.assert_eq(screrr.describe(e), "scrypt: derived key length 0 is outside 1 ..= 137438953440")
+
+    test.case("block_into answers the 32-byte prefix of a larger buffer and leaves the rest alone")
+    match scrpbkdf2.block_into(str_bytes("passwd"), str_bytes("salt"), 1, 1, bytes.zeros(40))
+        Ok(b)  =>
+            test.assert_eq(bytes.len(b), 32)
+            test.assert_eq(bytes.to_hex(b), "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc")
+        Err(_) => test.assert(false)
+
+    test.case("a password longer than the HMAC block is hashed down first (RFC 6070-style cross-check with OpenSSL)")
+    // hashlib.pbkdf2_hmac("sha256", b"x" * 100, b"salt", 3, 40)
+    match scrpbkdf2.derive_into(str_bytes("xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx"),
+                                str_bytes("salt"), 3, bytes.zeros(40))
+        Ok(k)  => test.assert_eq(bytes.to_hex(k), PBKDF2_LONG_KEY)
+        Err(_) => test.assert(false)

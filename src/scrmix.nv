@@ -1,8 +1,5 @@
 // scrmix.nv — BlockMix and ROMix, over memory the caller supplies.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // WHERE THE MEMORY-HARDNESS IS.  `romix_into` fills the caller's `V`
 // with N mixing blocks and then reads N of them back at indices the
 // data itself chooses.  An attacker who wants to skip the memory has
@@ -22,8 +19,8 @@
 //
 // EVERY FUNCTION TAKES AN OFFSET.  ROMix runs `p` times over the
 // SAME `B` buffer, once per mixing block, so the caller passes one
-// buffer and an offset rather than `p` slices — one allocation for the
-// whole derivation, and no copy between the passes.
+// buffer and an offset rather than `p` slices — no copy between the
+// passes.
 //
 // WHY BLOCKMIX CANNOT WORK IN PLACE.  It reads `2r` blocks in order
 // and writes them out INTERLEAVED — the even-indexed results first,
@@ -32,8 +29,111 @@
 // `block_mix_into` takes a separate destination rather than one
 // buffer.
 
+use std.bytes
+use screrr
 use scrparams
 use scrsalsa
+
+// ── Internals ────────────────────────────────────────────────────────
+
+// The largest `r` BlockMix accepts: (2^32 - 1) * 32 / 128, the same
+// ceiling `scrparams.parallelism_most` stops at.  It keeps `128 * r`
+// inside an `Int`, so no size below can wrap.
+const MIX_R_MOST = 1073741823
+
+// `n` bytes at `src_off` XORed into the bytes at `dst_off`, a 32-bit
+// word at a time and then the tail.  The caller has checked the ranges.
+fn xor_words(var dst: Bytes, dst_off: Int, src: Bytes, src_off: Int, n: Int)
+    let words = n / 4
+    for k in 0..words
+        let a = bytes.u32_le_at(dst, dst_off + 4 * k) ?? 0
+        let b = bytes.u32_le_at(src, src_off + 4 * k) ?? 0
+        bytes.set_u32_le(dst, dst_off + 4 * k, a ^ b)
+    for k in words * 4..n
+        let a = bytes.byte_at(dst, dst_off + k) ?? 0
+        let b = bytes.byte_at(src, src_off + k) ?? 0
+        bytes.set_u8(dst, dst_off + k, a ^ b)
+
+// RFC 7914 section 4's BlockMix with the ranges already checked.
+//
+// X starts as the last 64-byte block of the input.  Each input block
+// is XORed into X, X goes through the Salsa20/8 core, and the result
+// is written to output slot i / 2 for an even i and r + i / 2 for an
+// odd one, which is the interleave the RFC calls for.
+fn mix(r: Int, src: Bytes, src_off: Int, var dst: Bytes, dst_off: Int)
+    var x = salsa_at(src, src_off + (2 * r - 1) * 64)
+    for i in 0..2 * r
+        x = scrsalsa.core8(scrsalsa.xor(x, salsa_at(src, src_off + i * 64)))
+        if i % 2 == 0
+            put_salsa(var dst, dst_off + i / 2 * 64, x)
+        else
+            put_salsa(var dst, dst_off + (r + i / 2) * 64, x)
+
+// ROMix with the parameters known legal.
+//
+// X lives in the first half of `xy` and BlockMix writes into the
+// second half, then back, so the loops run two steps at a time and no
+// copy of X is needed between steps.  N is a power of two of at least
+// two, so it is always a whole number of pairs.
+fn romix_checked(p: ScrParams, var b: Bytes, b_off: Int, var v: Bytes,
+                 var xy: Bytes) -> Result<Int, ScrError>
+    let r = p.r
+    let bs = 128 * r
+    match check_buffers(p, v, xy)
+        Some(e) => Err(e)
+        None    =>
+            if b_off < 0 or b_off + bs > bytes.len(b)
+                Err(ScrBufferTooSmall("B", b_off + bs, bytes.len(b)))
+            else
+                run_romix(p, var b, b_off, var v, var xy)
+                Ok(bs)
+
+// The two loops of RFC 7914 section 5, the buffers checked.
+fn run_romix(p: ScrParams, var b: Bytes, b_off: Int, var v: Bytes, var xy: Bytes)
+    let r = p.r
+    let bs = 128 * r
+    let pairs = scrparams.n(p) / 2
+    bytes.copy_into(xy, 0, b, b_off, bs)
+    for i in 0..pairs
+        bytes.copy_into(v, 2 * i * bs, xy, 0, bs)
+        mix(r, xy, 0, var xy, bs)
+        bytes.copy_into(v, (2 * i + 1) * bs, xy, bs, bs)
+        mix(r, xy, bs, var xy, 0)
+    for _ in 0..pairs
+        let j = index_of(p, xy, 0)
+        xor_words(var xy, 0, v, j * bs, bs)
+        mix(r, xy, 0, var xy, bs)
+        let k = index_of(p, xy, bs)
+        xor_words(var xy, bs, v, k * bs, bs)
+        mix(r, xy, bs, var xy, 0)
+    bytes.copy_into(b, b_off, xy, 0, bs)
+
+// The same two loops with B, V and XY all inside one buffer, at
+// `b_off`, `v_off` and `xy_off`.
+//
+// A second copy of the loops rather than a shared one: the three
+// buffer form passes `v` and `xy` as two `var` parameters, and the
+// language refuses one variable given to two of them (E2050), so a
+// shared body cannot be called with the same buffer twice.
+fn run_romix_one(p: ScrParams, var m: Bytes, b_off: Int, v_off: Int, xy_off: Int)
+    let r = p.r
+    let bs = 128 * r
+    let pairs = scrparams.n(p) / 2
+    let y_off = xy_off + bs
+    bytes.copy_into(m, xy_off, m, b_off, bs)
+    for i in 0..pairs
+        bytes.copy_into(m, v_off + 2 * i * bs, m, xy_off, bs)
+        mix(r, m, xy_off, var m, y_off)
+        bytes.copy_into(m, v_off + (2 * i + 1) * bs, m, y_off, bs)
+        mix(r, m, y_off, var m, xy_off)
+    for _ in 0..pairs
+        let j = index_of(p, m, xy_off)
+        xor_words(var m, xy_off, m, v_off + j * bs, bs)
+        mix(r, m, xy_off, var m, y_off)
+        let k = index_of(p, m, y_off)
+        xor_words(var m, y_off, m, v_off + k * bs, bs)
+        mix(r, m, y_off, var m, xy_off)
+    bytes.copy_into(m, b_off, m, xy_off, bs)
 
 // ── Moving blocks between `Bytes` and words ──────────────────────────
 
@@ -48,7 +148,23 @@ use scrsalsa
 //     println("${scrsalsa.word(scrmix.salsa_at(bytes.zeros(64), 0), 0)}")   // 0
 // ```
 pub fn salsa_at(src: Bytes, off: Int) -> ScrSalsa []
-    todo("scrypt-nv.scrmix.salsa_at")
+    ScrSalsa { w: [
+            bytes.u32_le_at(src, off + 0) ?? 0,
+            bytes.u32_le_at(src, off + 4) ?? 0,
+            bytes.u32_le_at(src, off + 8) ?? 0,
+            bytes.u32_le_at(src, off + 12) ?? 0,
+            bytes.u32_le_at(src, off + 16) ?? 0,
+            bytes.u32_le_at(src, off + 20) ?? 0,
+            bytes.u32_le_at(src, off + 24) ?? 0,
+            bytes.u32_le_at(src, off + 28) ?? 0,
+            bytes.u32_le_at(src, off + 32) ?? 0,
+            bytes.u32_le_at(src, off + 36) ?? 0,
+            bytes.u32_le_at(src, off + 40) ?? 0,
+            bytes.u32_le_at(src, off + 44) ?? 0,
+            bytes.u32_le_at(src, off + 48) ?? 0,
+            bytes.u32_le_at(src, off + 52) ?? 0,
+            bytes.u32_le_at(src, off + 56) ?? 0,
+            bytes.u32_le_at(src, off + 60) ?? 0] }
 
 // `s` written little-endian into the 64 bytes at `off`.
 //
@@ -63,17 +179,27 @@ pub fn salsa_at(src: Bytes, off: Int) -> ScrSalsa []
 // fn main() [io]
 //     println("${bytes.len(scrmix.put_salsa(bytes.zeros(64), 0, scrsalsa.zero()))}")
 // ```
-pub fn put_salsa(dst: Bytes, off: Int, s: ScrSalsa) -> Bytes []
-    todo("scrypt-nv.scrmix.put_salsa")
+pub fn put_salsa(var dst: Bytes, off: Int, s: ScrSalsa) -> Bytes []
+    for i in 0..16
+        bytes.set_u32_le(dst, off + 4 * i, s.w[i])
+    dst
 
 // `n` bytes at `src_off` XORed into `n` bytes at `dst_off`.
 //
 // ROMix's `T = X xor V[j]` step, published because it is the one place
 // the package touches two buffers at once and a caller driving the
 // loop themselves needs it.
-pub fn xor_into(dst: Bytes, dst_off: Int, src: Bytes, src_off: Int,
+pub fn xor_into(var dst: Bytes, dst_off: Int, src: Bytes, src_off: Int,
                 n: Int) -> Result<Int, ScrError> []
-    todo("scrypt-nv.scrmix.xor_into")
+    if n < 0
+        Err(ScrBufferTooSmall("n", 0, n))
+    elif dst_off < 0 or dst_off + n > bytes.len(dst)
+        Err(ScrBufferTooSmall("dst", dst_off + n, bytes.len(dst)))
+    elif src_off < 0 or src_off + n > bytes.len(src)
+        Err(ScrBufferTooSmall("src", src_off + n, bytes.len(src)))
+    else
+        xor_words(var dst, dst_off, src, src_off, n)
+        Ok(n)
 
 // ── BlockMix ─────────────────────────────────────────────────────────
 
@@ -95,9 +221,19 @@ pub fn xor_into(dst: Bytes, dst_off: Int, src: Bytes, src_off: Int,
 //         Ok(n) => println("${n}")                             // 128
 //         Err(_) => println("refused")
 // ```
-pub fn block_mix_into(r: Int, src: Bytes, src_off: Int, dst: Bytes,
+pub fn block_mix_into(r: Int, src: Bytes, src_off: Int, var dst: Bytes,
                       dst_off: Int) -> Result<Int, ScrError> []
-    todo("scrypt-nv.scrmix.block_mix_into")
+    if r < 1 or r > MIX_R_MOST
+        Err(ScrBlockFactorOutOfRange(r))
+    else
+        let want = 128 * r
+        if src_off < 0 or src_off + want > bytes.len(src)
+            Err(ScrBufferTooSmall("src", src_off + want, bytes.len(src)))
+        elif dst_off < 0 or dst_off + want > bytes.len(dst)
+            Err(ScrBufferTooSmall("dst", dst_off + want, bytes.len(dst)))
+        else
+            mix(r, src, src_off, var dst, dst_off)
+            Ok(want)
 
 // ── ROMix ────────────────────────────────────────────────────────────
 
@@ -118,7 +254,7 @@ pub fn block_mix_into(r: Int, src: Bytes, src_off: Int, dst: Bytes,
 //     println("${scrmix.integerify(1, bytes.zeros(128), 0)}")  // 0
 // ```
 pub fn integerify(r: Int, b: Bytes, off: Int) -> Int []
-    todo("scrypt-nv.scrmix.integerify")
+    bytes.u64_le_at(b, off + (2 * r - 1) * 64) ?? 0
 
 // The `V` index ROMix's second loop reads: `integerify` masked to
 // `log_n` bits.
@@ -137,7 +273,7 @@ pub fn integerify(r: Int, b: Bytes, off: Int) -> Int []
 //     println("${scrmix.index_of(scrparams.params(10, 1, 1), bytes.zeros(128), 0)}")
 // ```
 pub fn index_of(p: ScrParams, b: Bytes, off: Int) -> Int []
-    todo("scrypt-nv.scrmix.index_of")
+    integerify(p.r, b, off) & (scrparams.n(p) - 1)
 
 // RFC 7914 § 5's scryptROMix over the mixing block at `b_off`, using
 // the caller's `v` and `xy`.
@@ -163,9 +299,52 @@ pub fn index_of(p: ScrParams, b: Bytes, off: Int) -> Int []
 //         Ok(n) => println("${n}")                             // 128
 //         Err(_) => println("refused")
 // ```
-pub fn romix_into(p: ScrParams, b: Bytes, b_off: Int, v: Bytes,
-                  xy: Bytes) -> Result<Int, ScrError> []
-    todo("scrypt-nv.scrmix.romix_into")
+pub fn romix_into(p: ScrParams, var b: Bytes, b_off: Int, var v: Bytes,
+                  var xy: Bytes) -> Result<Int, ScrError> []
+    match scrparams.check(p)
+        Some(e) => Err(e)
+        None    => romix_checked(p, var b, b_off, var v, var xy)
+
+// ROMix over the mixing block at `b_off` of ONE scratch buffer laid out
+// as `scrkdf.derive_with_scratch_into` lays it out: `B` first, then
+// `V`, then `XY`, each at the size `scrparams` gives it.
+//
+// Rewrites the block in place and answers the bytes touched, which is
+// `128 * r`.  `scratch` must be `scrparams.total_bytes(p)` long and
+// `b_off` must name a whole block inside `B`; a short scratch is
+// `ScrBufferTooSmall("scratch", want, have)` and nothing is written.
+//
+// This function exists because the three-buffer `romix_into` cannot be
+// handed one buffer twice (the language refuses one variable given to
+// two `var` parameters), and `bytes.slice` copies, so a single scratch
+// could not be split into views without copying `V`.
+//
+// ```novo
+// use std.bytes
+// use scrmix
+// use scrparams
+//
+// fn main() [io]
+//     let p = scrparams.params(4, 1, 1)
+//     match scrmix.romix_in_scratch_into(p, bytes.zeros(scrparams.total_bytes(p)), 0)
+//         Ok(n) => println("${n}")                             // 128
+//         Err(_) => println("refused")
+// ```
+pub fn romix_in_scratch_into(p: ScrParams, var scratch: Bytes,
+                             b_off: Int) -> Result<Int, ScrError> []
+    match scrparams.check(p)
+        Some(e) => Err(e)
+        None    =>
+            let bs = 128 * p.r
+            let want = scrparams.total_bytes(p)
+            if bytes.len(scratch) < want
+                Err(ScrBufferTooSmall("scratch", want, bytes.len(scratch)))
+            elif b_off < 0 or b_off + bs > scrparams.b_bytes(p)
+                Err(ScrBufferTooSmall("B", b_off + bs, scrparams.b_bytes(p)))
+            else
+                run_romix_one(p, var scratch, b_off, scrparams.b_bytes(p),
+                              scrparams.b_bytes(p) + scrparams.v_bytes(p))
+                Ok(bs)
 
 // Whether `v` and `xy` are big enough for these parameters.
 //
@@ -184,4 +363,11 @@ pub fn romix_into(p: ScrParams, b: Bytes, b_off: Int, v: Bytes,
 //         None => println("ok")
 // ```
 pub fn check_buffers(p: ScrParams, v: Bytes, xy: Bytes) -> ?ScrError []
-    todo("scrypt-nv.scrmix.check_buffers")
+    let want_v = scrparams.v_bytes(p)
+    let want_xy = scrparams.xy_bytes(p)
+    if bytes.len(v) < want_v
+        Some(ScrBufferTooSmall("V", want_v, bytes.len(v)))
+    elif bytes.len(xy) < want_xy
+        Some(ScrBufferTooSmall("XY", want_xy, bytes.len(xy)))
+    else
+        None

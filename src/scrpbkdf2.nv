@@ -1,8 +1,5 @@
 // scrpbkdf2.nv — PBKDF2-HMAC-SHA256, over crypto-nv's HMAC.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // WHY IT IS A MODULE HERE AND WHERE IT BELONGS.  RFC 7914 § 6 calls
 // PBKDF2-HMAC-SHA256 twice — once to expand the password and salt into
 // the `p` mixing blocks, once to squeeze them back down to the derived
@@ -33,6 +30,44 @@
 // THE DERIVED KEY IS THE CALLER'S BUFFER, like everything else here.
 
 use std.bytes
+use hashing
+use screrr
+
+// ── Internals ────────────────────────────────────────────────────────
+
+// The largest block index: 2^32 - 1, because the counter is four bytes.
+const BLOCK_INDEX_MOST = 4294967295
+
+// A block index outside 1 ..= 2^32 - 1 as the key length it implies,
+// for the refusal to carry: 0 below the range, one past the ceiling
+// above it.  Only called for an index already known to be outside.
+fn index_as_length(index: Int) -> Int
+    if index < 1
+        0
+    else
+        SCR_PBKDF2_OUT_BYTES_MOST + 1
+
+// The smaller of two lengths.
+fn min_len(a: Int, b: Int) -> Int
+    if a < b
+        a
+    else
+        b
+
+// RFC 8018 section 5.2's F with the arguments known legal: U1 is the
+// HMAC of the salt followed by the block index as four big-endian
+// bytes, each later U is the HMAC of the one before it, and F is the
+// XOR of them all.
+fn f_block(password: Bytes, salt: Bytes, iterations: Int, index: Int) -> Bytes
+    var u = hashing.hmac_sha256(password, salt + bytes.u32_be(index), bytes.zeros(SCR_PBKDF2_HASH_BYTES))
+    var t = bytes.clone(u)
+    for _ in 1..iterations
+        u = hashing.hmac_sha256(password, u, bytes.zeros(SCR_PBKDF2_HASH_BYTES))
+        for w in 0..8
+            let a = bytes.u32_be_at(t, 4 * w) ?? 0
+            let b = bytes.u32_be_at(u, 4 * w) ?? 0
+            bytes.set_u32_be(t, 4 * w, a ^ b)
+    t
 
 // ── Sizes ────────────────────────────────────────────────────────────
 
@@ -62,7 +97,10 @@ pub const SCR_PBKDF2_OUT_BYTES_MOST = 137438953440
 //     println("${scrpbkdf2.blocks_for(33)}")                   // 2
 // ```
 pub fn blocks_for(dk_len: Int) -> Int []
-    todo("scrypt-nv.scrpbkdf2.blocks_for")
+    if dk_len < 1
+        0
+    else
+        (dk_len + SCR_PBKDF2_HASH_BYTES - 1) / SCR_PBKDF2_HASH_BYTES
 
 // Whether a derived key length is legal: 1 ..= (2^32 - 1) * 32.
 //
@@ -75,7 +113,10 @@ pub fn blocks_for(dk_len: Int) -> Int []
 //         None => println("ok")
 // ```
 pub fn check_dk_len(dk_len: Int) -> ?ScrError []
-    todo("scrypt-nv.scrpbkdf2.check_dk_len")
+    if dk_len < 1 or dk_len > SCR_PBKDF2_OUT_BYTES_MOST
+        Some(ScrDerivedKeyLengthOutOfRange(dk_len, SCR_PBKDF2_OUT_BYTES_MOST))
+    else
+        None
 
 // Whether an iteration count is legal: at least 1.
 //
@@ -88,7 +129,10 @@ pub fn check_dk_len(dk_len: Int) -> ?ScrError []
 //         None => println("ok")
 // ```
 pub fn check_iterations(iterations: Int) -> ?ScrError []
-    todo("scrypt-nv.scrpbkdf2.check_iterations")
+    if iterations < 1
+        Some(ScrIterationsOutOfRange(iterations))
+    else
+        None
 
 // RFC 8018 § 5.2's F: block `index` of the derived key, into `out`.
 //
@@ -110,8 +154,18 @@ pub fn check_iterations(iterations: Int) -> ?ScrError []
 //         Err(_) => println("refused")
 // ```
 pub fn block_into(password: Bytes, salt: Bytes, iterations: Int, index: Int,
-                  out: Bytes) -> Result<Bytes, ScrError> []
-    todo("scrypt-nv.scrpbkdf2.block_into")
+                  var out: Bytes) -> Result<Bytes, ScrError> []
+    match check_iterations(iterations)
+        Some(e) => Err(e)
+        None    =>
+            if index < 1 or index > BLOCK_INDEX_MOST
+                Err(ScrDerivedKeyLengthOutOfRange(index_as_length(index), SCR_PBKDF2_OUT_BYTES_MOST))
+            elif bytes.len(out) < SCR_PBKDF2_HASH_BYTES
+                Err(ScrBufferTooSmall("out", SCR_PBKDF2_HASH_BYTES, bytes.len(out)))
+            else
+                let t = f_block(password, salt, iterations, index)
+                bytes.copy_into(out, 0, t, 0, SCR_PBKDF2_HASH_BYTES)
+                Ok(bytes.slice(out, 0, SCR_PBKDF2_HASH_BYTES))
 
 // PBKDF2-HMAC-SHA256 of `password` under `salt`, into `out`.
 //
@@ -131,5 +185,17 @@ pub fn block_into(password: Bytes, salt: Bytes, iterations: Int, index: Int,
 //         Err(_) => println("refused")
 // ```
 pub fn derive_into(password: Bytes, salt: Bytes, iterations: Int,
-                   out: Bytes) -> Result<Bytes, ScrError> []
-    todo("scrypt-nv.scrpbkdf2.derive_into")
+                   var out: Bytes) -> Result<Bytes, ScrError> []
+    let dk_len = bytes.len(out)
+    match check_dk_len(dk_len)
+        Some(e) => Err(e)
+        None    =>
+            match check_iterations(iterations)
+                Some(e) => Err(e)
+                None    =>
+                    for i in 1..blocks_for(dk_len) + 1
+                        let t = f_block(password, salt, iterations, i)
+                        let off = (i - 1) * SCR_PBKDF2_HASH_BYTES
+                        let n = min_len(SCR_PBKDF2_HASH_BYTES, dk_len - off)
+                        bytes.copy_into(out, off, t, 0, n)
+                    Ok(out)

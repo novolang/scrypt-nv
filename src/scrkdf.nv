@@ -1,9 +1,6 @@
 // scrkdf.nv — scrypt itself: RFC 7914 § 6, over buffers the caller
 // supplies.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // THE WHOLE ALGORITHM, IN FIVE LINES:
 //
 //     B    = PBKDF2-HMAC-SHA256(password, salt, 1, 128 * r * p)
@@ -18,7 +15,8 @@
 // caller with a static arena or a device with three regions wants.
 // `derive_with_scratch_into` takes ONE buffer of
 // `scrparams.total_bytes(p)` and splits it, which is what everybody
-// else wants.  Neither allocates.
+// else wants.  Neither allocates the memory: it is the caller's.  What
+// they do allocate is the 32-byte working blocks of the hash.
 //
 // NOTHING HERE ZEROES ANYTHING, and that is a decision a caller has to
 // know about.  `B` holds key material for the whole derivation and
@@ -36,7 +34,50 @@
 // and this package takes the finished salt.
 
 use std.bytes
+use screrr
+use scrmix
 use scrparams
+use scrpbkdf2
+
+// ── Internals ────────────────────────────────────────────────────────
+
+// RFC 7914 section 6 step 1: `128 * r * p` bytes of PBKDF2-HMAC-SHA256
+// with one iteration, written to `b` at `off`.
+//
+// Written one 32-byte block at a time through `scrpbkdf2.block_into`,
+// because `b` may be larger than the key and the PBKDF2 entry point
+// takes its length from the buffer.  The length is a multiple of 32,
+// so no block is truncated.
+fn expand_into(p: ScrParams, password: Bytes, salt: Bytes, var b: Bytes, off: Int)
+    let w = scrpbkdf2.SCR_PBKDF2_HASH_BYTES
+    var blk = bytes.zeros(w)
+    for i in 1..scrparams.b_bytes(p) / w + 1
+        match scrpbkdf2.block_into(password, salt, scrparams.SCR_PBKDF2_ITERATIONS, i, var blk)
+            Ok(t)  => bytes.copy_into(b, off + (i - 1) * w, t, 0, w)
+            // cov: skip — the iteration count is the constant 1, the index runs 1 ..= blocks and `blk` is 32 bytes, so no refusal is reachable
+            Err(_) => 0
+
+// RFC 7914 section 6 step 2 for the mixing block at `off`, over the
+// caller's separate `V` and `XY`.
+fn mix_block(p: ScrParams, var b: Bytes, off: Int, var v: Bytes, var xy: Bytes) -> Int
+    match scrmix.romix_into(p, var b, off, var v, var xy)
+        Ok(n)  => n
+        // cov: skip — the parameters, `V` and `XY` were checked by the caller and `off` names a block of `B`, which are the only refusals ROMix has
+        Err(_) => 0
+
+// The same step over one scratch buffer.
+fn mix_in_scratch(p: ScrParams, var scratch: Bytes, off: Int) -> Int
+    match scrmix.romix_in_scratch_into(p, var scratch, off)
+        Ok(n)  => n
+        // cov: skip — the parameters and the scratch were checked by the caller and `off` names a block of `B`, which are the only refusals this has
+        Err(_) => 0
+
+// RFC 7914 section 6 step 3: PBKDF2-HMAC-SHA256 with the mixed `B` as
+// the salt, into `out`.
+fn squeeze_into(p: ScrParams, password: Bytes, b: Bytes, off: Int,
+                var out: Bytes) -> Result<Bytes, ScrError>
+    scrpbkdf2.derive_into(password, bytes.slice(b, off, off + scrparams.b_bytes(p)),
+                          scrparams.SCR_PBKDF2_ITERATIONS, var out)
 
 // The derived key, into `out`, with the three buffers named.
 //
@@ -58,16 +99,28 @@ use scrparams
 //
 // fn main() [io]
 //     let p = scrparams.params(4, 1, 1)
-//     let b = bytes.zeros(scrparams.b_bytes(p))
-//     let v = bytes.zeros(scrparams.v_bytes(p))
-//     let xy = bytes.zeros(scrparams.xy_bytes(p))
-//     match scrkdf.derive_into(p, bytes.from_str("pw"), bytes.from_str("salt"), b, v, xy, bytes.zeros(32))
+//     var b = bytes.zeros(scrparams.b_bytes(p))
+//     var v = bytes.zeros(scrparams.v_bytes(p))
+//     var xy = bytes.zeros(scrparams.xy_bytes(p))
+//     match scrkdf.derive_into(p, bytes.from_str("pw"), bytes.from_str("salt"), var b, var v, var xy, bytes.zeros(32))
 //         Ok(k) => println("${bytes.len(k)}")                  // 32
 //         Err(_) => println("refused")
 // ```
-pub fn derive_into(p: ScrParams, password: Bytes, salt: Bytes, b: Bytes, v: Bytes, xy: Bytes,
-                   out: Bytes) -> Result<Bytes, ScrError> []
-    todo("scrypt-nv.scrkdf.derive_into")
+pub fn derive_into(p: ScrParams, password: Bytes, salt: Bytes, var b: Bytes, var v: Bytes,
+                   var xy: Bytes, var out: Bytes) -> Result<Bytes, ScrError> []
+    match scrparams.check(p)
+        Some(e) => Err(e)
+        None    =>
+            match check_buffers(p, b, v, xy)
+                Some(e) => Err(e)
+                None    =>
+                    match scrpbkdf2.check_dk_len(bytes.len(out))
+                        Some(e) => Err(e)
+                        None    =>
+                            expand_into(p, password, salt, var b, 0)
+                            for i in 0..scrparams.parallelism(p)
+                                mix_block(p, var b, i * scrparams.block_bytes(p), var v, var xy)
+                            squeeze_into(p, password, b, 0, var out)
 
 // The derived key, into `out`, out of ONE scratch buffer.
 //
@@ -82,14 +135,26 @@ pub fn derive_into(p: ScrParams, password: Bytes, salt: Bytes, b: Bytes, v: Byte
 //
 // fn main() [io]
 //     let p = scrparams.params(4, 1, 1)
-//     let scratch = bytes.zeros(scrparams.total_bytes(p))
-//     match scrkdf.derive_with_scratch_into(p, bytes.from_str("pw"), bytes.from_str("salt"), scratch, bytes.zeros(32))
+//     var scratch = bytes.zeros(scrparams.total_bytes(p))
+//     match scrkdf.derive_with_scratch_into(p, bytes.from_str("pw"), bytes.from_str("salt"), var scratch, bytes.zeros(32))
 //         Ok(k) => println("${bytes.len(k)}")                  // 32
 //         Err(_) => println("refused")
 // ```
-pub fn derive_with_scratch_into(p: ScrParams, password: Bytes, salt: Bytes, scratch: Bytes,
-                                out: Bytes) -> Result<Bytes, ScrError> []
-    todo("scrypt-nv.scrkdf.derive_with_scratch_into")
+pub fn derive_with_scratch_into(p: ScrParams, password: Bytes, salt: Bytes, var scratch: Bytes,
+                                var out: Bytes) -> Result<Bytes, ScrError> []
+    match scrparams.check(p)
+        Some(e) => Err(e)
+        None    =>
+            match check_scratch(p, scratch)
+                Some(e) => Err(e)
+                None    =>
+                    match scrpbkdf2.check_dk_len(bytes.len(out))
+                        Some(e) => Err(e)
+                        None    =>
+                            expand_into(p, password, salt, var scratch, 0)
+                            for i in 0..scrparams.parallelism(p)
+                                mix_in_scratch(p, var scratch, i * scrparams.block_bytes(p))
+                            squeeze_into(p, password, scratch, 0, var out)
 
 // Whether the three buffers are big enough for these parameters.
 //
@@ -109,7 +174,10 @@ pub fn derive_with_scratch_into(p: ScrParams, password: Bytes, salt: Bytes, scra
 //         None => println("ok")
 // ```
 pub fn check_buffers(p: ScrParams, b: Bytes, v: Bytes, xy: Bytes) -> ?ScrError []
-    todo("scrypt-nv.scrkdf.check_buffers")
+    if bytes.len(b) < scrparams.b_bytes(p)
+        Some(ScrBufferTooSmall("B", scrparams.b_bytes(p), bytes.len(b)))
+    else
+        scrmix.check_buffers(p, v, xy)
 
 // Whether one scratch buffer is big enough.
 //
@@ -125,7 +193,10 @@ pub fn check_buffers(p: ScrParams, b: Bytes, v: Bytes, xy: Bytes) -> ?ScrError [
 //         None => println("ok")
 // ```
 pub fn check_scratch(p: ScrParams, scratch: Bytes) -> ?ScrError []
-    todo("scrypt-nv.scrkdf.check_scratch")
+    if bytes.len(scratch) < scrparams.total_bytes(p)
+        Some(ScrBufferTooSmall("scratch", scrparams.total_bytes(p), bytes.len(scratch)))
+    else
+        None
 
 // Every check a caller should make before allocating, in one call:
 // the parameters are legal AND the derivation fits in `most` bytes.
@@ -145,4 +216,6 @@ pub fn check_scratch(p: ScrParams, scratch: Bytes) -> ?ScrError []
 //         None => println("go ahead")
 // ```
 pub fn check_affordable(p: ScrParams, most: Int) -> ?ScrError []
-    todo("scrypt-nv.scrkdf.check_affordable")
+    match scrparams.check(p)
+        Some(e) => Some(e)
+        None    => scrparams.check_memory(p, most)

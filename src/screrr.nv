@@ -1,15 +1,12 @@
 // screrr.nv — one error type, and the shape of it is the package's
 // argument: almost every arm is about MEMORY.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // scrypt's whole point is that it costs memory, and a caller that
 // reads a work factor out of somebody else's file is being TOLD how
 // much memory to spend.  RFC 7914 puts no ceiling on N, so a header
 // saying `work factor 40` is a request for a terabyte, and a library
 // that answered it by allocating would be a denial of service with a
-// specification behind it.  This package never allocates, which turns
+// specification behind it.  This package never allocates the table, which turns
 // that attack into a number a caller compares — and the comparison
 // answers `ScrMemoryTooLarge` with both numbers in it.
 //
@@ -78,8 +75,16 @@ pub enum ScrError
 //     println(screrr.describe(ScrWorkFactorOutOfRange(40, 20)))
 // ```
 impl Error for ScrError
+    @tier(app)
     fn message(self) -> Str
-        todo("scrypt-nv.screrr.ScrError.message")
+        match self
+            ScrWorkFactorOutOfRange(got, most)       => "scrypt: work factor ${got} is outside 1 ..= ${most}"
+            ScrBlockFactorOutOfRange(got)            => "scrypt: block-size factor r = ${got} is below 1"
+            ScrParallelismOutOfRange(got, most)      => "scrypt: parallelism p = ${got} is outside 1 ..= ${most}"
+            ScrMemoryTooLarge(want, most)            => "scrypt: the parameters need ${want} bytes and the limit is ${most}"
+            ScrBufferTooSmall(which, want, have)     => "scrypt: buffer ${which} needs ${want} bytes and has ${have}"
+            ScrDerivedKeyLengthOutOfRange(got, most) => "scrypt: derived key length ${got} is outside 1 ..= ${most}"
+            ScrIterationsOutOfRange(got)             => "scrypt: PBKDF2 iteration count ${got} is below 1"
 
 // The same sentence as `message`, as a free function, for a caller
 // that has an error value rather than a `Result` to call `.message()`
@@ -91,8 +96,9 @@ impl Error for ScrError
 // fn main() [io]
 //     println(screrr.describe(ScrMemoryTooLarge(1073741824, 67108864)))
 // ```
-pub fn describe(e: ScrError) -> Str []
-    todo("scrypt-nv.screrr.describe")
+pub @tier(app)
+fn describe(e: ScrError) -> Str []
+    e.message()
 
 // Whether the refusal is about a cost rather than about a mistake.
 //
@@ -108,5 +114,8 @@ pub fn describe(e: ScrError) -> Str []
 // fn main() [io]
 //     println("${screrr.is_cost_refusal(ScrMemoryTooLarge(1073741824, 67108864))}")   // true
 // ```
-pub fn is_cost_refusal(e: ScrError) -> Bool []
-    todo("scrypt-nv.screrr.is_cost_refusal")
+pub @tier(app)
+fn is_cost_refusal(e: ScrError) -> Bool []
+    match e
+        ScrMemoryTooLarge(_, _) => true
+        _                       => false

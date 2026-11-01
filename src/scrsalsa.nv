@@ -1,9 +1,6 @@
 // scrsalsa.nv — the Salsa20/8 core, in word algebra with no `Bytes`
 // and no `Str` anywhere in the module.
 //
-// Every body is a `todo()`.  The signatures are the design, and the
-// compiler checks them as claims; see the README for the stamp.
-//
 // WHY THE MODULE IS `scrsalsa` AND NOT `salsa20`.  What RFC 7914 uses
 // is not the Salsa20 STREAM CIPHER: it is the core function at EIGHT
 // rounds instead of twenty, with no key setup, no nonce and no
@@ -76,28 +73,51 @@ struct ScrSalsa
 // ── Reading and writing ──────────────────────────────────────────────
 
 // A block of sixteen zero words.
-pub fn zero() -> ScrSalsa []
-    todo("scrypt-nv.scrsalsa.zero")
+pub @tier(embedded)
+fn zero() -> ScrSalsa []
+    ScrSalsa { w: [0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0] }
 
 // Word `i`, for `i` in 0 ..= 15.
-pub fn word(s: ScrSalsa, i: Int) -> Int []
-    todo("scrypt-nv.scrsalsa.word")
+pub @tier(embedded)
+fn word(s: ScrSalsa, i: Int) -> Int []
+    if i < 0 or i > 15
+        0
+    else
+        s.w[i]
 
 // The same block with word `i` set.
-pub fn with_word(s: ScrSalsa, i: Int, v: Int) -> ScrSalsa []
-    todo("scrypt-nv.scrsalsa.with_word")
+pub @tier(embedded)
+fn with_word(s: ScrSalsa, i: Int, v: Int) -> ScrSalsa []
+    if i < 0 or i > 15
+        s
+    else
+        var r = s
+        r.store(i, v)
+        r
 
 // Byte `j`, for `j` in 0 ..= 63, read out of the little-endian word
 // that holds it.
-pub fn byte(s: ScrSalsa, j: Int) -> Int []
-    todo("scrypt-nv.scrsalsa.byte")
+pub @tier(embedded)
+fn byte(s: ScrSalsa, j: Int) -> Int []
+    if j < 0 or j > 63
+        0
+    else
+        (s.w[j / 4] >>> (j % 4 * 8)) & 0xFF
 
 // The same block with byte `j` set.
 //
 // The function a device filling a block out of flash calls, and the
 // one that keeps `Bytes` out of this module.
-pub fn with_byte(s: ScrSalsa, j: Int, b: Int) -> ScrSalsa []
-    todo("scrypt-nv.scrsalsa.with_byte")
+pub @tier(embedded)
+fn with_byte(s: ScrSalsa, j: Int, b: Int) -> ScrSalsa []
+    if j < 0 or j > 63
+        s
+    else
+        let shift = j % 4 * 8
+        let keep = s.w[j / 4] & (SCR_WORD_MASK ^ (0xFF << shift))
+        var r = s
+        r.store(j / 4, keep | ((b & 0xFF) << shift))
+        r
 
 // ── The arithmetic ───────────────────────────────────────────────────
 
@@ -109,8 +129,9 @@ pub fn with_byte(s: ScrSalsa, j: Int, b: Int) -> ScrSalsa []
 // fn main() [io]
 //     println("${scrsalsa.mask(0x1ffffffff)}")
 // ```
-pub fn mask(x: Int) -> Int []
-    todo("scrypt-nv.scrsalsa.mask")
+pub @tier(embedded)
+fn mask(x: Int) -> Int []
+    x & SCR_WORD_MASK
 
 // `x` rotated LEFT by `n` bits, over 32, masked.
 //
@@ -124,8 +145,14 @@ pub fn mask(x: Int) -> Int []
 // fn main() [io]
 //     println("${scrsalsa.rotl(1, 31)}")                        // 2147483648
 // ```
-pub fn rotl(x: Int, n: Int) -> Int []
-    todo("scrypt-nv.scrsalsa.rotl")
+pub @tier(embedded)
+fn rotl(x: Int, n: Int) -> Int []
+    let k = n & 31
+    let v = x & SCR_WORD_MASK
+    if k == 0
+        v
+    else
+        ((v << k) | (v >>> (32 - k))) & SCR_WORD_MASK
 
 // Salsa20's quarter round at lanes `a`, `b`, `c`, `d`: four
 // add-rotate-XOR steps at rotations 7, 9, 13 and 18.
@@ -142,16 +169,25 @@ pub fn rotl(x: Int, n: Int) -> Int []
 //     let s = scrsalsa.with_word(scrsalsa.zero(), 0, 1)
 //     println("${scrsalsa.word(scrsalsa.quarter_round(s, 0, 4, 8, 12), 4)}")
 // ```
-pub fn quarter_round(s: ScrSalsa, a: Int, b: Int, c: Int, d: Int) -> ScrSalsa []
-    todo("scrypt-nv.scrsalsa.quarter_round")
+pub @tier(embedded)
+fn quarter_round(s: ScrSalsa, a: Int, b: Int, c: Int, d: Int) -> ScrSalsa []
+    if a < 0 or a > 15 or b < 0 or b > 15 or c < 0 or c > 15 or d < 0 or d > 15
+        s
+    else
+        var r = s
+        r.quarter(a, b, c, d)
+        r
 
 // One double round: the four COLUMN quarter rounds, then the four ROW
 // quarter rounds.
 //
 // Salsa20 mixes columns first and ChaCha20 does not, which is the
 // other thing a port between the two gets wrong.
-pub fn double_round(s: ScrSalsa) -> ScrSalsa []
-    todo("scrypt-nv.scrsalsa.double_round")
+pub @tier(embedded)
+fn double_round(s: ScrSalsa) -> ScrSalsa []
+    var r = s
+    r.double()
+    r
 
 // The Salsa20/8 core: four double rounds, then the input added back
 // word by word.
@@ -167,19 +203,77 @@ pub fn double_round(s: ScrSalsa) -> ScrSalsa []
 // fn main() [io]
 //     println("${scrsalsa.word(scrsalsa.core8(scrsalsa.zero()), 0)}")   // 0
 // ```
-pub fn core8(s: ScrSalsa) -> ScrSalsa []
-    todo("scrypt-nv.scrsalsa.core8")
+pub @tier(embedded)
+fn core8(s: ScrSalsa) -> ScrSalsa []
+    var x = s
+    for _ in 0..4
+        x.double()
+    var out = zero()
+    for i in 0..16
+        out.store(i, x.w[i] + s.w[i])
+    out
 
 // `a` XOR `b`, word by word.
 //
 // The operation BlockMix does between the running value and the next
 // input block, published because a device driving the mixing itself
 // needs it and because it should not be spelled twice.
-pub fn xor(a: ScrSalsa, b: ScrSalsa) -> ScrSalsa []
-    todo("scrypt-nv.scrsalsa.xor")
+pub @tier(embedded)
+fn xor(a: ScrSalsa, b: ScrSalsa) -> ScrSalsa []
+    var out = a
+    for i in 0..16
+        out.store(i, a.w[i] ^ b.w[i])
+    out
 
 // `a` plus `b`, word by word, masked to 32 bits.
 //
 // The feed-forward step of `core8`, published for the same reason.
-pub fn add(a: ScrSalsa, b: ScrSalsa) -> ScrSalsa []
-    todo("scrypt-nv.scrsalsa.add")
+pub @tier(embedded)
+fn add(a: ScrSalsa, b: ScrSalsa) -> ScrSalsa []
+    var out = a
+    for i in 0..16
+        out.store(i, a.w[i] + b.w[i])
+    out
+
+// ── The in-place steps ───────────────────────────────────────────────
+
+// The three steps the public functions share, as methods so they write
+// into the block they are called on.  `store` masks, so a sum that
+// carried past bit 31 never reaches a word.
+impl ScrSalsa
+    // Word `i`, 0 ..= 15, replaced by `v` masked to 32 bits.  The
+    // caller has checked the index.
+    @tier(embedded)
+    fn store(var self, i: Int, v: Int)
+        self.w[i] = v & SCR_WORD_MASK
+
+    // RFC 7914 section 3's quarter round over lanes `a`, `b`, `c`, `d`:
+    //
+    //     b ^= (a + d) <<< 7     c ^= (b + a) <<< 9
+    //     d ^= (c + b) <<< 13    a ^= (d + c) <<< 18
+    @tier(embedded)
+    fn quarter(var self, a: Int, b: Int, c: Int, d: Int)
+        var xa = self.w[a]
+        var xb = self.w[b]
+        var xc = self.w[c]
+        var xd = self.w[d]
+        xb = xb ^ rotl(xa + xd, 7)
+        xc = xc ^ rotl(xb + xa, 9)
+        xd = xd ^ rotl(xc + xb, 13)
+        xa = xa ^ rotl(xd + xc, 18)
+        self.w[a] = xa
+        self.w[b] = xb
+        self.w[c] = xc
+        self.w[d] = xd
+
+    // One double round: the four columns, then the four rows.
+    @tier(embedded)
+    fn double(var self)
+        self.quarter(0, 4, 8, 12)
+        self.quarter(5, 9, 13, 1)
+        self.quarter(10, 14, 2, 6)
+        self.quarter(15, 3, 7, 11)
+        self.quarter(0, 1, 2, 3)
+        self.quarter(5, 6, 7, 4)
+        self.quarter(10, 11, 8, 9)
+        self.quarter(15, 12, 13, 14)

@@ -57,6 +57,8 @@ The first implementation: every body is real, `stability = "experimental"`.
   the end-to-end vectors cover both.
 - The fourth section 11 vector (a gibibyte of `V`) is priced, not run.
 
+This release requires novo 0.23.0 or later.
+
 ## 0.0.2 — 2026-09-12
 
 ### Changed — The README is rewritten in plain technical-writer prose; no signature changed.

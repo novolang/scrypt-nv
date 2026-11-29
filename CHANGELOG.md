@@ -5,6 +5,13 @@ All notable changes to scrypt-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.1 — 2026-11-29
+
+### Changed
+
+- `scrsalsa.rotl` is a thin wrapper over `bits.rotate_left32`.  No signature and no answer changes.
+- The toolchain floor is 0.26.3, the release that has these calls.
+
 ## 0.1.0 — 2026-11-01
 
 The first implementation: every body is real, `stability = "experimental"`.

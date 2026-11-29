@@ -147,12 +147,7 @@ fn mask(x: Int) -> Int []
 // ```
 pub @tier(embedded)
 fn rotl(x: Int, n: Int) -> Int []
-    let k = n & 31
-    let v = x & SCR_WORD_MASK
-    if k == 0
-        v
-    else
-        ((v << k) | (v >>> (32 - k))) & SCR_WORD_MASK
+    bits.rotate_left32(x, n)
 
 // Salsa20's quarter round at lanes `a`, `b`, `c`, `d`: four
 // add-rotate-XOR steps at rotations 7, 9, 13 and 18.

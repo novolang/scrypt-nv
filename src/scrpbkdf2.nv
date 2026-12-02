@@ -47,13 +47,6 @@ fn index_as_length(index: Int) -> Int
     else
         SCR_PBKDF2_OUT_BYTES_MOST + 1
 
-// The smaller of two lengths.
-fn min_len(a: Int, b: Int) -> Int
-    if a < b
-        a
-    else
-        b
-
 // RFC 8018 section 5.2's F with the arguments known legal: U1 is the
 // HMAC of the salt followed by the block index as four big-endian
 // bytes, each later U is the HMAC of the one before it, and F is the
@@ -196,6 +189,6 @@ pub fn derive_into(password: Bytes, salt: Bytes, iterations: Int,
                     for i in 1..blocks_for(dk_len) + 1
                         let t = f_block(password, salt, iterations, i)
                         let off = (i - 1) * SCR_PBKDF2_HASH_BYTES
-                        let n = min_len(SCR_PBKDF2_HASH_BYTES, dk_len - off)
+                        let n = math.min(SCR_PBKDF2_HASH_BYTES, dk_len - off)
                         bytes.copy_into(out, off, t, 0, n)
                     Ok(out)

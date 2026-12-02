@@ -5,6 +5,12 @@ All notable changes to scrypt-nv are recorded here. The format is
 package follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html)
 with the pre-1.0 rule that a breaking change bumps the MINOR number.
 
+## 0.1.2 — 2026-12-02
+
+### Changed
+
+- `scrpbkdf2` takes the length of the last block with `math.min`; the private `min_len` is gone. No signature changed. The embedded probe does not name `scrpbkdf2`, a host module. This release requires novo 0.26.10 or later.
+
 ## 0.1.1 — 2026-11-29
 
 ### Changed

@@ -1,6 +1,6 @@
 [package]
 name        = "scrypt-nv"
-version     = "0.1.1"
+version     = "0.1.2"
 description = "RFC 7914's scrypt: PBKDF2-HMAC-SHA256 over crypto-nv, the Salsa20/8 core as a @value, BlockMix and ROMix over memory the CALLER supplies, and the arithmetic that prices a work factor before a byte of it is spent — because the first thing a passphrase reader does with an untrusted file is read a number that says how much memory to allocate."
 license     = "Apache-2.0"
 
@@ -29,7 +29,7 @@ category    = "crypto"
 tags        = ["scrypt", "kdf", "password-hashing", "pbkdf2", "salsa20", "rfc-7914", "crypto", "embedded"]
 repository  = "https://github.com/novolang/scrypt-nv"
 maintainers = ["novo-lang"]
-novo        = ">= 0.26.3"
+novo        = ">= 0.26.10"
 
 # A library: no `main`, so `novo pkg build` type-checks and
 # effect-checks every module under `src/` and writes no binary.
